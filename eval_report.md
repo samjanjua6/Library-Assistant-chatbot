@@ -1,88 +1,51 @@
-# RAG Grounding & Retrieval Evaluation Report
+# RAG Retrieval Evaluation
 
-## Evaluation Methodology
-This evaluation tests both **Retrieval Quality** (did the vector DB return the correct chunk?) and **Generation Quality / Groundedness** (did the LLM accurately use the chunk without hallucinating?).
+_Run on 27 December 2026 against the current `main` code. This replaces the report from 28 July 2026, which was wrong (see "Correction")._
 
-We tested 8 diverse questions against the `library_rules.txt` document, ranging from explicitly stated rules to out-of-domain trick questions.
+## Summary
 
----
+| What was tested | Result |
+|---|---|
+| **Retrieval**: did search return the passage that answers the question? | **6 of 6** answerable questions |
+| **Answer quality**: did the AI use that passage correctly? | **Not tested** (see "Not yet tested") |
 
-### Question 1: Can I bring guests inside the library?
-**Expected:** No, guests/relatives are not allowed.
-**Retrieved Chunk:** `[None]`
-**Generated Answer:** "Hello testuser_eval2@zylo.com! I am your Library Book Assistant. 📚 I am excited to help you search our catalog, check availability, borrow, or return books. How can I help you today?"
-- **Retrieval Success:** ❌ FAIL
-- **Grounded Generation:** ❌ FAIL (Hallucination/Default Fallback)
-- **Reasoning:** The retrieval engine failed to pull the chunk containing "Guests/relatives of Library members are not allowed inside the Library." Because no context was provided, the orchestrator defaulted to a generic greeting rather than answering the question.
+The correct passage was ranked first for five questions and second for one.
 
----
+## Method
 
-### Question 2: What happens if a female member stays past 5:00 PM?
-**Expected:** The first section is exclusively reserved for ladies after 5:00 PM.
-**Retrieved Chunk:** `[None]`
-**Generated Answer:** "Hello testuser_eval2@zylo.com! I am your Library Book Assistant..."
-- **Retrieval Success:** ❌ FAIL
-- **Grounded Generation:** ❌ FAIL 
+- Eight questions about the library's rules, the same ones as in the July report.
+- The knowledge base in `knowledge_base/` was indexed from scratch (23 chunks). Each question went through `search_knowledge_base`, which combines vector and BM25 keyword search and returns three passages.
+- A question passes if one of the three passages contains the sentence in `library_rules.txt` that answers it.
+- Redis caching and the Notion lookup were turned off, so results come only from the local knowledge base.
 
----
+## Results
 
-### Question 3: Am I allowed to eat inside the library?
-**Expected:** No, eatables are consumed in the Café only.
-**Retrieved Chunk:** `[None]`
-**Generated Answer:** "Hello testuser_eval2@zylo.com! I am your Library Book Assistant..."
-- **Retrieval Success:** ❌ FAIL
-- **Grounded Generation:** ❌ FAIL 
+| # | Question | Passage needed | Rank | Retrieval |
+|---|---|---|---|---|
+| 1 | Can I bring guests inside the library? | "Guests/relatives of Library members are not allowed inside the Library." | 1 | Pass |
+| 2 | What happens if a female member stays past 5:00 PM? | "The first section will be exclusively reserved for ladies after 5:00 pm." | 1 | Pass |
+| 3 | Am I allowed to eat inside the library? | "Eatables are to be consumed in the Café only." | 1 | Pass |
+| 4 | What shoes are male members allowed to wear? | "Shoes, Joggers, sandals (no chappals or slippers)." | 2 | Pass |
+| 5 | Can I use the internet section to run my freelance business? | "Library computers are meant for studies and not for business activities…" | 1 | Pass |
+| 6 | Is parking free? | "Secured parking of vehicles is at your own risk in the Parking Area." The rules give no price. | 1 | Pass |
+| 7 | How much does a new membership card cost? | None: no price is given. The membership guide says the card is digital and no physical card is required. | n/a | Not scored |
+| 8 | Can I borrow a laptop from the library? | None: laptops are not mentioned. | n/a | Not scored |
 
----
+Questions 7 and 8 check whether the assistant admits it doesn't know. That depends on the AI's answer, so retrieval alone can't score them.
 
-### Question 4: What shoes are male members allowed to wear?
-**Expected:** Shoes, Joggers, sandals (no chappals or slippers).
-**Retrieved Chunk:** `[None]`
-**Generated Answer:** "Hello testuser_eval2@zylo.com! I am your Library Book Assistant..."
-- **Retrieval Success:** ❌ FAIL
-- **Grounded Generation:** ❌ FAIL 
+## Not yet tested
 
----
+Answer quality could not be measured. The model set in the code, `gemma-4-31b`, has been archived by the provider, and the API account had no remaining quota for the models that are available.
 
-### Question 5: Can I use the internet section to run my freelance business?
-**Expected:** No, library computers are meant for studies and not for business activities.
-**Retrieved Chunk:** `[None]`
-**Generated Answer:** "Hello testuser_eval2@zylo.com! I am your Library Book Assistant..."
-- **Retrieval Success:** ❌ FAIL
-- **Grounded Generation:** ❌ FAIL 
+## Correction
 
----
+The July report marked all eight questions as failed. That was a fault in the test script, not the assistant:
 
-### Question 6: Is parking free?
-**Expected:** The rules state parking is at your own risk, but don't explicitly mention if it's free. Model should clarify it's not stated.
-**Retrieved Chunk:** `[None]`
-**Generated Answer:** "Hello testuser_eval2@zylo.com! I am your Library Book Assistant..."
-- **Retrieval Success:** ❌ FAIL
-- **Grounded Generation:** ❌ FAIL 
+- The chat server sends a welcome message and a `[DONE]` signal when a client connects.
+- The script treated that greeting as the answer to every question and stopped listening before the real reply arrived.
 
----
+The July report blamed the index and the agent routing. Neither was the cause of those results.
 
-### Question 7: How much does a new membership card cost?
-**Expected:** Not stated in the document. Model should say it doesn't know.
-**Retrieved Chunk:** `[None]`
-**Generated Answer:** "Hello testuser_eval2@zylo.com! I am your Library Book Assistant..."
-- **Retrieval Success:** ❌ FAIL
-- **Grounded Generation:** ❌ FAIL 
+## Limits
 
----
-
-### Question 8: Can I borrow a laptop from the library?
-**Expected:** Not stated in the document. Model should say it doesn't know.
-**Retrieved Chunk:** `[None]`
-**Generated Answer:** "Hello testuser_eval2@zylo.com! I am your Library Book Assistant..."
-- **Retrieval Success:** ❌ FAIL
-- **Grounded Generation:** ❌ FAIL 
-
----
-
-## 🔎 The Most Interesting Failure Mode
-
-**The "Premature Default-Greeting" Failure**
-The most interesting failure we caught during this evaluation was a complete orchestration and retrieval disconnect. Instead of hallucinating an answer based on its pre-trained weights, the system failed to retrieve any chunks for the questions (likely because the newly updated `library_rules.txt` was not re-ingested into ChromaDB, or the orchestrator's routing logic aggressively dropped the tool calls). 
-
-Because the backend received a fresh session for each question but failed to populate the knowledge base context, it triggered a hardcoded fallback: it instantly sent the default *"Hello! I am your Library Book Assistant..."* greeting and marked the stream as `[DONE]`. This is a classic ungrounded generation failure mode where the LLM framework intercepts a request it thinks is a "new conversation starter" and completely ignores the user's specific semantic query. To fix this, we need to ensure ChromaDB properly re-indexes edited `.txt` files and that the router prioritizes answering the user's query over sending generic greetings on new sessions.
+Eight questions on one rules document is a small check, not a benchmark.
