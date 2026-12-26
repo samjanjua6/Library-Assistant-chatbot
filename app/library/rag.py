@@ -34,14 +34,21 @@ chroma_client = chromadb.PersistentClient(path=str(CHROMA_DB_DIR))
 # Get or create the collection
 collection = chroma_client.get_or_create_collection(name="library_knowledge_base")
 
+# Private session uploads share this collection with the public knowledge base.
+# Every knowledge-base-wide read must apply this filter, or one user's upload
+# can surface in another user's answers. Public chunks carry no "scope" key,
+# and Chroma's $ne also matches records where the key is missing.
+SESSION_DOC_SCOPE = "session_doc"
+PUBLIC_KB_FILTER = {"scope": {"$ne": SESSION_DOC_SCOPE}}
+
 # ── BM25 Hybrid Search State ─────────────────────────────────────────────────
 _bm25_index = None
 _bm25_corpus = []
 
 def rebuild_bm25_index():
-    """Reads all current chunks from ChromaDB and rebuilds the BM25 index in memory."""
+    """Rebuilds the in-memory BM25 index from the public (non-session) chunks in ChromaDB."""
     global _bm25_index, _bm25_corpus
-    all_data = collection.get()
+    all_data = collection.get(where=PUBLIC_KB_FILTER)
     
     if all_data and all_data.get("documents") and len(all_data["documents"]) > 0:
         _bm25_corpus = [
@@ -414,7 +421,7 @@ def ingest_session_document(
             "document_id": str(document_id),
             "session_id": str(session_id),
             "user_id": str(user_id),
-            "scope": "session_doc",        # differentiates from global KB chunks
+            "scope": SESSION_DOC_SCOPE,    # differentiates from global KB chunks
         })
         ids.append(f"{prefix}_{i}")
 
@@ -517,7 +524,8 @@ def search_knowledge_base(query: str, n_results: int = 3) -> str:
         
         # Generate a cache key
         query_hash = hashlib.sha256(normalized_query.encode('utf-8')).hexdigest()
-        cache_key = f"rag_cache:{query_hash}"
+        # v2: older entries may contain text from private session uploads
+        cache_key = f"rag_cache:v2:{query_hash}"
         
         # Check Redis cache (get_redis() returns None if Redis is unavailable)
         rc = get_redis()
@@ -533,7 +541,11 @@ def search_knowledge_base(query: str, n_results: int = 3) -> str:
         print(f"[Cache Miss] Querying Hybrid Search for: '{query}'")
         
         # 1. Vector Search (ChromaDB)
-        vector_results = collection.query(query_texts=[query], n_results=n_results * 2)
+        vector_results = collection.query(
+            query_texts=[query],
+            n_results=n_results * 2,
+            where=PUBLIC_KB_FILTER,
+        )
         vector_scores = {}
         if vector_results and vector_results["ids"]:
             for i, doc_id in enumerate(vector_results["ids"][0]):
