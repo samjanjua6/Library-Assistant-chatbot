@@ -1,144 +1,136 @@
 import { useEffect, useState } from 'react'
-import { useNavigate } from 'react-router-dom'
-import AnimatedMeshBackground from '../components/AnimatedMeshBackground'
+import { Link } from 'react-router-dom'
+import { Badge, Button, News, Notice, Page, Panel, Spinner } from '../components/ui'
+import { day, daysUntil, formatMoney, getJson, sendJson } from '../lib/api'
+import { said, t } from '../lib/language'
+
+function dueText(loan) {
+  const days = daysUntil(loan.due_date)
+  if (loan.overdue) return ['bad', days === -1 ? t('1 day late') : t('{count} days late', { count: -days })]
+  if (days === 0) return ['warn', t('Due today')]
+  return [days <= 3 ? 'warn' : 'good', days === 1 ? t('1 day left') : t('{count} days left', { count: days })]
+}
+
+function LoanRow({ loan, money, onRenew }) {
+  const [tone, text] = dueText(loan)
+  return (
+    <li className="py-4 first:pt-0 last:pb-0 flex flex-wrap items-start justify-between gap-x-6 gap-y-3">
+      <div className="min-w-0 flex-1 basis-60">
+        <h3 className="font-semibold"><bdi>{loan.title}</bdi></h3>
+        <p className="text-sm text-muted"><bdi>{loan.author}</bdi></p>
+        <p className="mt-2 flex flex-wrap items-center gap-2 text-sm">
+          <Badge tone={tone}>{text}</Badge> {t('Return by {date}', { date: day(loan.due_date) })}
+        </p>
+        {loan.late_fee > 0 && <p className="mt-1.5 text-sm text-bad">{t('Late fee so far: {amount}', { amount: money(loan.late_fee) })}</p>}
+      </div>
+      <div className="sm:max-w-56 sm:text-end">
+        {loan.cannot_renew_because
+          ? <p className="text-xs text-muted">{t('Cannot be renewed: {reason}', { reason: said(loan.cannot_renew_because) })}</p>
+          : <Button small onClick={onRenew}>{t('Renew')}</Button>}
+      </div>
+    </li>
+  )
+}
 
 export default function DashboardPage() {
-  const [loans, setLoans] = useState([])
-  const [loading, setLoading] = useState(true)
-  const [error, setError] = useState('')
-  const navigate = useNavigate()
-
-  const fetchLoans = async () => {
-    try {
-      const token = localStorage.getItem('zylo_token')
-      const res = await fetch('/api/library/loans', {
-        headers: { Authorization: `Bearer ${token}` }
-      })
-      if (!res.ok) throw new Error('Failed to fetch loans')
-      const data = await res.json()
-      setLoans(data)
-    } catch (err) {
-      setError(err.message)
-    } finally {
-      setLoading(false)
-    }
-  }
+  const [account, setAccount] = useState(null)
+  const [news, setNews] = useState(null)
 
   useEffect(() => {
-    fetchLoans()
+    getJson('/api/library/account').then(setAccount).catch((e) => setNews({ error: e.message }))
   }, [])
 
-  const handleReturn = async (bookId) => {
+  const update = async (path, message) => {
     try {
-      const token = localStorage.getItem('zylo_token')
-      const res = await fetch(`/api/library/loans/${bookId}/return`, {
-        method: 'POST',
-        headers: { Authorization: `Bearer ${token}` }
-      })
-      if (!res.ok) {
-        const data = await res.json()
-        throw new Error(data.detail || 'Failed to return book')
-      }
-      // Refresh the list
-      fetchLoans()
-    } catch (err) {
-      alert(err.message)
+      const updated = await sendJson(path)
+      setAccount(updated)
+      setNews({ message: message(updated) })
+    } catch (e) {
+      setNews({ error: e.message })
     }
   }
 
-  const handleLogout = () => {
-    localStorage.removeItem('zylo_token')
-    navigate('/login')
+  const closeNews = () => setNews(null)
+  if (!account) {
+    return <Page title={t('My books')}><News news={news} onClose={closeNews} />{!news && <div className="flex justify-center py-16"><Spinner /></div>}</Page>
   }
 
+  const money = (amount) => formatMoney(account.currency, amount)
+  const ready = account.holds.filter((hold) => hold.status === 'ready')
+
   return (
-    <div className="min-h-screen relative font-sans flex flex-col text-white">
-      <AnimatedMeshBackground />
-      <header className="relative z-20 px-6 py-4 border-b border-white/10 flex justify-between items-center bg-white/5 backdrop-blur-xl">
-        <h1 className="text-xl font-bold bg-clip-text text-transparent bg-gradient-to-r from-sky-400 to-indigo-500">
-          Zylo Dashboard
-        </h1>
-        <div className="flex gap-4">
-          <button onClick={() => navigate('/chat')} className="text-sm font-medium hover:text-sky-400 transition-colors">Chat</button>
-          <button onClick={() => navigate('/admin')} className="text-sm font-medium hover:text-emerald-400 transition-colors">Admin</button>
-          <button onClick={handleLogout} className="text-sm font-medium text-rose-400 hover:text-rose-300 transition-colors">Logout</button>
-        </div>
-      </header>
+    <Page
+      title={t('My books')}
+      about={[t('Card number {number}', { number: account.member_no }), t('{count} of {most} books borrowed', { count: account.loans.length, most: account.max_books }),
+        account.expires_on && t('Member until {date}', { date: day(account.expires_on) })].filter(Boolean).join(' · ')}
+    >
+      <News news={news} onClose={closeNews} />
+      {account.is_blocked && <Notice tone="bad">{t('Your membership is blocked. Please speak to a librarian.')}</Notice>}
+      {ready.map((hold) => (
+        <Notice key={hold.hold_id} tone="good">
+          <strong>{t('{title} is ready for you.', { title: hold.title })}</strong> {t('Collect copy no. {number} at the desk by {date}.', { number: hold.accession_no, date: day(hold.pick_up_by) })}
+        </Notice>
+      ))}
+      {account.balance > 0 && (
+        <Notice>
+          <strong>{t('You owe {amount}.', { amount: money(account.balance) })}</strong> {t('Please pay at the library desk before you borrow again.')}
+          <ul className="mt-1.5">
+            {account.fines.map((fine) => (
+              <li key={fine.id}>{[money(fine.amount), t(fine.reason), fine.title, fine.note].filter(Boolean).map((part, i) => <span key={i}>{i > 0 && ' · '}<bdi>{part}</bdi></span>)}</li>
+            ))}
+          </ul>
+        </Notice>
+      )}
 
-      <main className="relative z-10 flex-1 max-w-5xl w-full mx-auto px-6 py-10">
-        <div className="mb-8">
-          <h2 className="text-3xl font-semibold mb-2">My Active Loans</h2>
-          <p className="text-[var(--text-2)]">Manage the books you are currently borrowing.</p>
-        </div>
-
-        {loading ? (
-          <div className="flex justify-center py-20">
-            <span className="w-8 h-8 rounded-full border-2 border-t-sky-500 border-r-sky-500 border-b-transparent border-l-transparent animate-spin"></span>
-          </div>
-        ) : error ? (
-          <div className="p-4 rounded-xl bg-rose-500/10 border border-rose-500/20 text-rose-400">
-            {error}
-          </div>
-        ) : loans.length === 0 ? (
-          <div className="text-center py-20 px-6 rounded-[2.5rem] bg-white/5 backdrop-blur-xl border border-white/20 shadow-[inset_0_1px_1px_rgba(255,255,255,0.4),0_8px_32px_rgba(0,0,0,0.5)]">
-            <div className="text-6xl mb-4 opacity-50">📚</div>
-            <h3 className="text-xl font-medium mb-2">No Active Loans</h3>
-            <p className="text-[var(--text-2)] mb-6">You haven't borrowed any books yet.</p>
-            <button onClick={() => navigate('/chat')} className="px-6 py-2 rounded-full bg-sky-500 hover:bg-sky-400 text-white font-medium transition-colors">
-              Talk to the Assistant to Borrow a Book
-            </button>
+      <Panel title={t('Books I have')}>
+        {account.loans.length === 0 ? (
+          <div className="py-6 text-center">
+            <p className="text-sm text-muted mb-4">{t('You have no books at home right now.')}</p>
+            <Link to="/books" className="inline-block rounded-lg bg-brand hover:bg-brand-dark text-on-brand px-4 py-2.5 text-sm font-medium">{t('Find a book')}</Link>
           </div>
         ) : (
-          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
-            {loans.map(loan => {
-              const due = new Date(loan.due_date)
-              const now = new Date()
-              const totalDays = 14
-              const daysLeft = Math.ceil((due - now) / (1000 * 60 * 60 * 24))
-              const progress = Math.max(0, Math.min(100, ((totalDays - daysLeft) / totalDays) * 100))
-              
-              const isLate = daysLeft < 0
-
-              return (
-                <div key={loan.id} className="rounded-3xl p-6 flex flex-col gap-4 border border-white/20 bg-white/5 backdrop-blur-xl shadow-[inset_0_1px_1px_rgba(255,255,255,0.4),0_8px_32px_rgba(0,0,0,0.5)] hover:shadow-xl transition-all duration-300 hover:-translate-y-1">
-                  <div>
-                    <h3 className="text-lg font-bold text-sky-100">{loan.title}</h3>
-                    <p className="text-sm text-sky-400/80">by {loan.author}</p>
-                  </div>
-                  
-                  <div className="flex-1">
-                    <div className="flex justify-between text-xs mb-1">
-                      <span className="text-[var(--text-2)]">Time remaining</span>
-                      <span className={isLate ? 'text-rose-400 font-bold' : 'text-emerald-400 font-medium'}>
-                        {isLate ? 'Overdue' : `${daysLeft} days left`}
-                      </span>
-                    </div>
-                    <div className="h-1.5 w-full bg-[var(--glass-hi)] rounded-full overflow-hidden">
-                      <div 
-                        className={`h-full rounded-full ${isLate ? 'bg-rose-500' : 'bg-emerald-500'}`} 
-                        style={{ width: `${progress}%` }}
-                      ></div>
-                    </div>
-                    <div className="mt-2 text-xs text-[var(--text-2)]">
-                      Due: {due.toLocaleDateString()}
-                    </div>
-                  </div>
-
-                  <button 
-                    onClick={() => handleReturn(loan.book_id)}
-                    className="mt-2 w-full py-2.5 rounded-xl bg-[var(--glass-hi)] hover:bg-sky-500 hover:text-white border border-[var(--border)] font-medium text-sm transition-all flex items-center justify-center gap-2 group"
-                  >
-                    <span>Return Book</span>
-                    <svg className="w-4 h-4 opacity-50 group-hover:opacity-100 group-hover:translate-x-1 transition-all" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-                      <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M14 5l7 7m0 0l-7 7m7-7H3" />
-                    </svg>
-                  </button>
-                </div>
-              )
-            })}
-          </div>
+          <ul className="divide-y divide-line">
+            {account.loans.map((loan) => (
+              <LoanRow
+                key={loan.id} loan={loan} money={money}
+                onRenew={() => update(`/api/library/loans/${loan.id}/renew`, (updated) =>
+                  t('Renewed "{title}". Return it by {date}.', { title: loan.title, date: day(updated.loans.find((l) => l.id === loan.id).due_date) }))}
+              />
+            ))}
+          </ul>
         )}
-      </main>
-    </div>
+      </Panel>
+
+      {account.holds.length > 0 && (
+        <Panel title={t('Reserved for me')}>
+          <ul className="divide-y divide-line">
+            {account.holds.map((hold) => (
+              <li key={hold.hold_id} className="py-3 first:pt-0 last:pb-0 flex flex-wrap items-center justify-between gap-3">
+                <div>
+                  <p className="font-medium"><bdi>{hold.title}</bdi></p>
+                  <p className="text-sm text-muted">{hold.status === 'ready' ? t('Ready until {date}', { date: day(hold.pick_up_by) }) : t('Waiting for a copy to come back')}</p>
+                </div>
+                <Button small onClick={() => update(`/api/library/holds/${hold.hold_id}/cancel`, () => t('Cancelled your reservation of "{title}".', { title: hold.title }))}>
+                  {t('Cancel reservation')}
+                </Button>
+              </li>
+            ))}
+          </ul>
+        </Panel>
+      )}
+
+      {account.history.length > 0 && (
+        <Panel title={t('Books I had before')}>
+          <ul className="divide-y divide-line text-sm">
+            {account.history.map((loan) => (
+              <li key={loan.id} className="py-2.5 first:pt-0 last:pb-0 flex flex-wrap justify-between gap-x-4">
+                <span><bdi className="font-medium">{loan.title}</bdi> <bdi className="text-muted">{loan.author}</bdi></span>
+                <span className="text-muted">{loan.status === 'lost' ? t('Lost') : t('Returned {date}', { date: day(loan.returned_at) })}</span>
+              </li>
+            ))}
+          </ul>
+        </Panel>
+      )}
+    </Page>
   )
 }

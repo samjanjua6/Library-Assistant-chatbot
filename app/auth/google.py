@@ -1,18 +1,21 @@
 from __future__ import annotations
 
+import logging
 import re
 import urllib.parse
 
 import httpx
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends
 from fastapi.responses import RedirectResponse
+from sqlalchemy import func
 from sqlalchemy.orm import Session
 
 from ..core.config import settings
 from ..core.database import get_db
-from ..core.security import create_access_token
+from ..core.security import token_for
 from ..users.model import User
 
+logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/auth/google", tags=["Google OAuth"])
 
 GOOGLE_AUTH_URL  = "https://accounts.google.com/o/oauth2/v2/auth"
@@ -35,9 +38,18 @@ def google_login():
     return RedirectResponse(url)
 
 
+def _failed(reason: str) -> RedirectResponse:
+    """Back to the sign-in page, which explains it. The reason is for the log."""
+    logger.warning("Google sign-in failed: %s", reason)
+    return RedirectResponse("/login?google=failed")
+
+
 @router.get("/callback")
-def google_callback(code: str, db: Session = Depends(get_db)):
+def google_callback(code: str | None = None, db: Session = Depends(get_db)):
     """Exchange Google auth code → verify identity → issue Zylo JWT → redirect to /chat."""
+
+    if not code:  # they pressed Cancel at Google
+        return _failed("no code")
 
     # 1. Exchange authorization code for tokens
     try:
@@ -51,11 +63,11 @@ def google_callback(code: str, db: Session = Depends(get_db)):
         token_resp.raise_for_status()
         token_data = token_resp.json()
     except Exception as exc:
-        raise HTTPException(status_code=400, detail=f"Google token exchange failed: {exc}")
+        return _failed(f"token exchange: {exc}")
 
     id_token = token_data.get("id_token")
     if not id_token:
-        raise HTTPException(status_code=400, detail="No id_token in Google response")
+        return _failed("no id_token in the answer")
 
     # 2. Validate id_token and extract user info via Google's tokeninfo endpoint
     try:
@@ -63,24 +75,31 @@ def google_callback(code: str, db: Session = Depends(get_db)):
         info_resp.raise_for_status()
         google_user = info_resp.json()
     except Exception as exc:
-        raise HTTPException(status_code=400, detail=f"Google token validation failed: {exc}")
+        return _failed(f"token validation: {type(exc).__name__}")
 
     google_id = google_user.get("sub")
-    email     = google_user.get("email")
+    email     = (google_user.get("email") or "").lower()
     name      = google_user.get("name", "")
 
     if not google_id or not email:
-        raise HTTPException(status_code=400, detail="Incomplete Google profile")
+        return _failed("incomplete profile")
+    if str(google_user.get("email_verified")).lower() != "true":
+        return _failed("Google has not verified the email address")
 
     # 3. Find or create the user
     # First try to match by google_id, then fall back to email (to link existing accounts)
     user = db.query(User).filter(User.google_id == google_id).first()
 
     if not user:
-        user = db.query(User).filter(User.email == email).first()
+        user = db.query(User).filter(func.lower(User.email) == email).order_by(
+            (User.email == email).desc(), User.id
+        ).first()
         if user:
-            # Link Google account to existing email-based user
+            # Link Google account to existing email-based user. Signing up does not prove who owns
+            # the email, so whoever chose the password loses access: only Google has checked it.
             user.google_id = google_id
+            user.hashed_password = None
+            user.token_version += 1
             db.commit()
 
     if not user:
@@ -97,7 +116,7 @@ def google_callback(code: str, db: Session = Depends(get_db)):
         db.refresh(user)
 
     # 4. Issue a Zylo JWT and redirect to the chat page
-    zylo_token = create_access_token({"sub": str(user.id)})
+    zylo_token = token_for(user)
     redirect_url = (
         "/chat"
         f"?token={urllib.parse.quote(zylo_token)}"

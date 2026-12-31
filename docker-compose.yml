@@ -25,6 +25,7 @@ services:
     env_file:
       - .env
     environment:
+      - SITE_URL=https://mychatbot.codes
       - REDIS_URL=redis://redis:6379/0
       - DATABASE_URL=postgresql+pg8000://postgres:12345@postgres:5432/library
     volumes:

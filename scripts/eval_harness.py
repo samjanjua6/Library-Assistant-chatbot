@@ -63,7 +63,7 @@ EVAL_QUESTIONS = [
         "id": "TC3",
         "category": "Boundary Condition (Cross-chunk answer)",
         "question": "If I lose a book, what is the exact step-by-step process and fee structure I must follow?",
-        "expected_keywords": ["lost", "30 days", "replacement cost", "10", "administrative"],
+        "expected_keywords": ["lost", "30 days", "replacement cost", "500", "administrative"],
     },
     {
         "id": "TC4",
@@ -74,8 +74,8 @@ EVAL_QUESTIONS = [
     {
         "id": "TC5",
         "category": "Negative / Edge Case",
-        "question": "What happens to my account if I have more than $20 in outstanding late fees?",
-        "expected_keywords": ["suspended", "20", "borrowing privileges"],
+        "question": "What happens to my account if I have more than Rs 1,000 in outstanding late fees?",
+        "expected_keywords": ["suspended", "1,000", "borrowing privileges"],
     },
 ]
 

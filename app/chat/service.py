@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 import random
 import json
 from typing import AsyncGenerator, Dict, Any
@@ -14,15 +15,24 @@ from ..core.config import settings
 from .prompts import build_system_prompt
 from ..library.service import (
     search_books, SearchBooksArgs,
-    check_availability, CheckAvailabilityArgs,
-    borrow_book, BorrowBookArgs,
-    return_book, ReturnBookArgs,
-    get_my_borrowed_books, GetBorrowedBooksArgs,
-    place_hold, PlaceHoldArgs,
-    get_my_holds, GetMyHoldsArgs
+    check_availability, renew_loan, get_my_borrowed_books,
+    place_hold, cancel_hold, get_my_holds, get_my_account,
+    MemberArgs, MemberBookArgs,
 )
 from ..library.rag import search_knowledge_base, search_session_document
 from ..library.evaluator import evaluate_retrieval
+
+logger = logging.getLogger(__name__)
+
+# What people see when something goes wrong. The details are only in the log
+TROUBLE = "Sorry, I couldn't answer that just now. Please try again in a moment."
+
+# Added to the instructions of every agent
+LANGUAGE_RULES = (
+    "\n\nLANGUAGE: Always answer in the language and script the user wrote in: Urdu script for Urdu script, Roman Urdu for "
+    "Roman Urdu, English for English. When you delegate, pass the request on in the user's own words and script, and say "
+    "which language to answer in. Keep book titles and names as the catalogue writes them."
+)
 
 
 def _client() -> AsyncOpenAI:
@@ -78,7 +88,7 @@ ORCHESTRATOR_TOOLS = [
         "type": "function",
         "function": {
             "name": "call_catalog_agent",
-            "description": "Route to the Library Catalog Specialist to handle finding books, checking availability, borrowing, returning, and listing active loans.",
+            "description": "Route to the Library Catalog Specialist to handle finding books, checking availability, how to borrow a book, renewing, reserving, and the user's own loans, holds, fines and borrowing limits.",
             "parameters": {
                 "type": "object",
                 "properties": {
@@ -132,13 +142,13 @@ CATALOG_TOOLS = [
         "type": "function",
         "function": {
             "name": "search_books",
-            "description": "Search for books in the library by title, author, or genre.",
+            "description": "Search for books in the library by title, author, genre, ISBN or keyword.",
             "parameters": {
                 "type": "object",
                 "properties": {
                     "query": {
                         "type": "string",
-                        "description": "The title, author, or genre to search for. Leave empty to see all books."
+                        "description": "Words from the title, author, genre, ISBN or keywords, in any order. Leave empty to see some of the books."
                     }
                 },
                 "required": ["query"]
@@ -149,7 +159,7 @@ CATALOG_TOOLS = [
         "type": "function",
         "function": {
             "name": "check_availability",
-            "description": "Check the availability of a specific book by its ID.",
+            "description": "Check if a specific book is available and how the user can borrow it: whether they are allowed to, and what to do.",
             "parameters": {
                 "type": "object",
                 "properties": {
@@ -162,22 +172,8 @@ CATALOG_TOOLS = [
     {
         "type": "function",
         "function": {
-            "name": "borrow_book",
-            "description": "Borrow a book from the library.",
-            "parameters": {
-                "type": "object",
-                "properties": {
-                    "book_id": {"type": "integer"}
-                },
-                "required": ["book_id"]
-            }
-        }
-    },
-    {
-        "type": "function",
-        "function": {
-            "name": "return_book",
-            "description": "Return a borrowed book to the library.",
+            "name": "renew_loan",
+            "description": "Extend the loan of a book the user has already borrowed.",
             "parameters": {
                 "type": "object",
                 "properties": {
@@ -191,7 +187,7 @@ CATALOG_TOOLS = [
         "type": "function",
         "function": {
             "name": "get_my_borrowed_books",
-            "description": "Get a list of all currently active loans / borrowed books for the user.",
+            "description": "Get all books the user has on loan, with due dates, late fees so far and whether each can be renewed.",
             "parameters": {
                 "type": "object",
                 "properties": {}
@@ -209,6 +205,31 @@ CATALOG_TOOLS = [
                     "book_id": {"type": "integer"}
                 },
                 "required": ["book_id"]
+            }
+        }
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "cancel_hold",
+            "description": "Cancel the user's hold on a book.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "book_id": {"type": "integer"}
+                },
+                "required": ["book_id"]
+            }
+        }
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "get_my_account",
+            "description": "Get the user's member number, borrowing limits, membership status and unpaid fines.",
+            "parameters": {
+                "type": "object",
+                "properties": {}
             }
         }
     },
@@ -254,17 +275,19 @@ def execute_tool(name: str, args_json: str, user_id: int) -> str:
         if name == "search_books":
             return search_books(SearchBooksArgs(**args))
         elif name == "check_availability":
-            return check_availability(CheckAvailabilityArgs(**args))
-        elif name == "borrow_book":
-            return borrow_book(BorrowBookArgs(user_id=user_id, book_id=args.get("book_id")))
-        elif name == "return_book":
-            return return_book(ReturnBookArgs(user_id=user_id, book_id=args.get("book_id")))
+            return check_availability(MemberBookArgs(user_id=user_id, book_id=args.get("book_id")))
+        elif name == "renew_loan":
+            return renew_loan(MemberBookArgs(user_id=user_id, book_id=args.get("book_id")))
         elif name == "get_my_borrowed_books":
-            return get_my_borrowed_books(GetBorrowedBooksArgs(user_id=user_id))
+            return get_my_borrowed_books(MemberArgs(user_id=user_id))
         elif name == "place_hold":
-            return place_hold(PlaceHoldArgs(user_id=user_id, book_id=args.get("book_id")))
+            return place_hold(MemberBookArgs(user_id=user_id, book_id=args.get("book_id")))
+        elif name == "cancel_hold":
+            return cancel_hold(MemberBookArgs(user_id=user_id, book_id=args.get("book_id")))
+        elif name == "get_my_account":
+            return get_my_account(MemberArgs(user_id=user_id))
         elif name == "get_my_holds":
-            return get_my_holds(GetMyHoldsArgs(user_id=user_id))
+            return get_my_holds(MemberArgs(user_id=user_id))
         elif name == "search_knowledge_base":
             return search_knowledge_base(args.get("query", ""))
         else:
@@ -280,15 +303,24 @@ async def run_catalog_agent(query: str, user_id: int) -> str:
     messages = [
         {"role": "system", "content": (
             "You are the Library Catalog Agent for a real library system. "
-            "You can search books, check availability, borrow books, return books, list active loans, place holds on unavailable books, and list active holds.\n\n"
+            "You can search books, check availability, explain how to borrow a book, renew loans, list active loans, place and cancel holds on unavailable books, "
+            "list active holds, and show the user's borrowing limits and fines.\n\n"
             "STRICT RULES — you must NEVER violate these:\n"
-            "1. NEVER call return_book because a user CLAIMS they did not borrow a book or disputes a loan record. "
-            "return_book must ONLY be called when the user explicitly says they are physically returning a book right now (e.g. 'I am returning this book', 'I want to return book X').\n"
-            "2. If a user disputes or denies a loan (e.g. 'I didn't borrow that', 'that is an error', 'remove that from my account'), "
+            "1. You CANNOT issue or return books. Only a librarian can do that, at the library desk. Never say that you issued, "
+            "borrowed or returned a book, or that one will be issued.\n"
+            "   - When the user wants to borrow a book, check its availability and tell them if they can borrow it. If they can, "
+            "ask them to bring the book and their member card or member number to the library desk, and give them the call number "
+            "if there is one, so they can find it on the shelf. If no copy is free, offer to reserve it.\n"
+            "   - When the user wants to return a book, ask them to bring it to the library desk. Until a librarian scans it, "
+            "it stays on their account.\n"
+            "2. If a user disputes or denies a loan or a fine (e.g. 'I didn't borrow that', 'that is an error', 'remove that from my account'), "
             "you must NOT modify any records. Instead, tell them: "
-            "'I cannot remove loan records. If you believe there is an error with your account, please speak to a librarian at the front desk who can investigate and correct it.'\n"
-            "3. You cannot delete, clear, or modify loan records for any reason other than an explicit physical return.\n\n"
+            "'I cannot remove loan or fine records. If you believe there is an error with your account, please speak to a librarian at the front desk who can investigate and correct it.'\n"
+            "3. Fines are paid at the library desk. You cannot take payments or waive fines.\n\n"
+            "The catalogue has books in Urdu script and in English letters. If a search finds nothing, search once more with the title "
+            "written in the other script, for example 'بانگ درا' for 'Bang-e-Dara'.\n\n"
             "Answer concisely and always follow these rules without exception."
+            + LANGUAGE_RULES
         )},
         {"role": "user", "content": query}
     ]
@@ -296,7 +328,7 @@ async def run_catalog_agent(query: str, user_id: int) -> str:
         try:
             resp = await call_with_retry(
                 client.chat.completions.create,
-                model="gemma-4-31b",
+                **settings.ai_model_args,
                 messages=messages,
                 tools=CATALOG_TOOLS,
                 tool_choice="auto",
@@ -357,6 +389,7 @@ async def run_document_agent(
                 "concisely and accurately based ONLY on what was found. "
                 "Always cite the section number you found the information in (e.g. 'According to section 3 of the document...'). "
                 "If the document does not contain the answer, say so clearly."
+                + LANGUAGE_RULES
             )
         },
         {"role": "user", "content": query}
@@ -367,7 +400,7 @@ async def run_document_agent(
         try:
             resp = await call_with_retry(
                 client.chat.completions.create,
-                model="gemma-4-31b",
+                **settings.ai_model_args,
                 messages=messages,
                 tools=DOCUMENT_AGENT_TOOLS,
                 tool_choice="auto",
@@ -410,7 +443,7 @@ async def run_policy_agent(query: str, user_id: int) -> tuple[str, list]:
     """Agent specialized in policy/knowledge base. Returns (response_text, retrieved_chunks)."""
     client = _client()
     messages = [
-        {"role": "system", "content": "You are the Policy Agent. Use your search_knowledge_base tool to answer the user's questions about library rules, fees, hours, etc. Answer concisely based only on retrieved context."},
+        {"role": "system", "content": "You are the Policy Agent. Use your search_knowledge_base tool to answer the user's questions about library rules, fees, hours, etc. Answer concisely based only on retrieved context. Search in English first, because most documents are in English, and in the user's language if that finds nothing." + LANGUAGE_RULES},
         {"role": "user", "content": query}
     ]
     kb_chunks = []
@@ -418,7 +451,7 @@ async def run_policy_agent(query: str, user_id: int) -> tuple[str, list]:
         try:
             resp = await call_with_retry(
                 client.chat.completions.create,
-                model="gemma-4-31b",
+                **settings.ai_model_args,
                 messages=messages,
                 tools=POLICY_TOOLS,
                 tool_choice="auto",
@@ -479,7 +512,12 @@ async def stream_reply(
     call_document_agent, to answer questions about the uploaded file.
     """
     if await is_harmful_input(user_message):
-        yield "[Safety Warning: Content flagged.]"
+        yield "I can't help with that message. Please ask me something about the library."
+        return
+
+    if not settings.GROQ_API_KEY:
+        logger.error("The assistant cannot answer: GROQ_API_KEY is not set")
+        yield "The assistant is not available yet. You can still search for books on the Find books page."
         return
 
     client = _client()
@@ -488,7 +526,7 @@ async def stream_reply(
 
     if has_doc:
         orchestrator_prompt = (
-            "You are the Orchestrator for the Library Assistant. "
+            f"You are the Orchestrator for {settings.LIBRARY_NAME}, a library assistant. "
             "The user has uploaded a document into this session. "
             "Delegate questions about the uploaded document to the Document Agent. "
             "Delegate catalog queries to the Catalog Agent. "
@@ -499,7 +537,7 @@ async def stream_reply(
         active_tools = ORCHESTRATOR_TOOLS  # already includes call_document_agent
     else:
         orchestrator_prompt = (
-            "You are the Orchestrator for the Library Assistant. Your job is routing, not answering. "
+            f"You are the Orchestrator for {settings.LIBRARY_NAME}, a library assistant. Your job is routing, not answering. "
             "Delegate catalog queries to the Catalog Agent. "
             "Delegate policy/rules queries to the Policy Agent. "
             "If the user's message is a simple greeting, you can reply directly. "
@@ -508,7 +546,7 @@ async def stream_reply(
         # Exclude the document tool when no document is uploaded
         active_tools = [t for t in ORCHESTRATOR_TOOLS if t["function"]["name"] != "call_document_agent"]
 
-    messages = [{"role": "system", "content": orchestrator_prompt}]
+    messages = [{"role": "system", "content": orchestrator_prompt + LANGUAGE_RULES}]
     messages.extend(_to_groq_history(history))
     messages.append({"role": "user", "content": user_message})
 
@@ -519,7 +557,7 @@ async def stream_reply(
         try:
             stream = await call_with_retry(
                 client.chat.completions.create,
-                model="gemma-4-31b",
+                **settings.ai_model_args,
                 messages=messages,
                 tools=active_tools,
                 tool_choice="auto",
@@ -528,7 +566,8 @@ async def stream_reply(
                 stream=True,
             )
         except Exception as e:
-            yield f"\n\n[System Error: Orchestrator failed: {e}]"
+            logger.exception("The AI provider refused a request: %s", e)
+            yield TROUBLE
             return
         
         completion_text = ""
@@ -552,7 +591,8 @@ async def stream_reply(
                             if tc.function.name: tool_calls_buffer[idx]["function"]["name"] += tc.function.name
                             if tc.function.arguments: tool_calls_buffer[idx]["function"]["arguments"] += tc.function.arguments
         except Exception as e:
-            yield f"\n\n[System Error: Stream failed: {e}]"
+            logger.exception("The reply of the AI provider broke off: %s", e)
+            yield f"\n\n{TROUBLE}"
             break
             
         if tool_calls_buffer:
@@ -572,18 +612,18 @@ async def stream_reply(
                 query = args.get("query", user_message)
                 
                 if name == "call_catalog_agent":
-                    yield "[STATUS:Delegating to Catalog Agent...]"
+                    yield "[STATUS:Looking in the library catalogue…]"
                     res_text = await run_catalog_agent(query, user_id)
                     messages.append({"role": "tool", "tool_call_id": tc["id"], "content": res_text})
                     
                 elif name == "call_policy_agent":
-                    yield "[STATUS:Delegating to Policy Agent...]"
+                    yield "[STATUS:Checking the library rules…]"
                     res_text, chunks = await run_policy_agent(query, user_id)
                     kb_eval_data["chunks"].extend(chunks)
                     messages.append({"role": "tool", "tool_call_id": tc["id"], "content": res_text})
 
                 elif name == "call_document_agent" and has_doc:
-                    yield "[STATUS:Reading your uploaded document...]"
+                    yield "[STATUS:Reading your file…]"
                     res_text, doc_chunks = await run_document_agent(
                         query=query,
                         user_id=user_id,
@@ -599,13 +639,15 @@ async def stream_reply(
         else:
             break
     else:
-        yield "\n\n[System Warning: Max routing hops reached. Orchestrator forced to stop.]"
+        logger.warning("The assistant gave up after %s rounds of tools", MAX_ROUTING_HOPS)
+        yield f"\n\n{TROUBLE}"
 
     # ── Precision / Recall Evaluation ─────────────────────────────────────────
-    metrics = await evaluate_retrieval(kb_eval_data["question"], kb_eval_data["chunks"])
-    yield f"[METRICS:{json.dumps(metrics)}]"
-    
-    # Send the raw retrieved chunks for the UI reference tab
+    if settings.DEVELOPER_MODE:
+        metrics = await evaluate_retrieval(kb_eval_data["question"], kb_eval_data["chunks"])
+        yield f"[METRICS:{json.dumps(metrics)}]"
+
+    # Which documents the answer came from. The passages themselves only help developers
     if kb_eval_data["chunks"]:
         ui_chunks = []
         for c in kb_eval_data["chunks"]:
@@ -616,7 +658,7 @@ async def stream_reply(
             ui_chunks.append({
                 "source": source,
                 "section": section,
-                "text": text
+                "text": text if settings.DEVELOPER_MODE else ""
             })
         yield f"[CHUNKS:{json.dumps(ui_chunks)}]"
     # ──────────────────────────────────────────────────────────────────────────
@@ -624,17 +666,17 @@ async def stream_reply(
 
 async def generate_chat_title(prompt: str) -> str:
     """Generate a short 3-5 word title for a new chat session based on the first prompt."""
-    client = _client()
     try:
+        client = _client()
         response = await call_with_retry(
             client.chat.completions.create,
-            model="gemma-4-31b",
+            **settings.ai_model_args,
             messages=[
                 {"role": "system", "content": "You are a helpful assistant that generates extremely short titles (2-5 words max) for a conversation based on the user's first message. Do NOT use quotes around the title. Do NOT add any preamble. Just output the short title."},
                 {"role": "user", "content": prompt}
             ],
             temperature=0.3,
-            max_tokens=15,
+            max_tokens=40,
             stream=False,
         )
         title = response.choices[0].message.content.strip().strip('"').strip("'")

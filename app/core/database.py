@@ -1,9 +1,10 @@
 from __future__ import annotations
 
-from sqlalchemy import create_engine
+from sqlalchemy import create_engine, inspect, text
 from sqlalchemy.engine import URL
 from sqlalchemy.orm import declarative_base, sessionmaker
 from sqlalchemy.pool import StaticPool
+from sqlalchemy.schema import CreateColumn
 
 from .config import settings
 
@@ -38,10 +39,27 @@ DATABASE_URL = _build_database_url()
 engine = create_engine(
     DATABASE_URL,
     connect_args={"check_same_thread": False} if _is_sqlite(DATABASE_URL) else {},
-    poolclass=StaticPool if _is_sqlite(DATABASE_URL) else None,
+    poolclass=StaticPool if ":memory:" in str(DATABASE_URL) else None,
 )
 SessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=engine)
 Base = declarative_base()
+
+
+def upgrade_schema() -> None:
+    """Add columns that create_all() cannot add to tables that already exist."""
+    existing = inspect(engine)
+    for table in Base.metadata.sorted_tables:
+        present = {column["name"] for column in existing.get_columns(table.name)}
+        missing = [column for column in table.columns if column.name not in present]
+        if not missing:
+            continue
+        with engine.begin() as conn:
+            for column in missing:
+                definition = CreateColumn(column).compile(dialect=engine.dialect)
+                conn.execute(text(f"ALTER TABLE {table.name} ADD COLUMN {definition}"))
+            for index in table.indexes:
+                if any(column in missing for column in index.columns):
+                    index.create(conn)
 
 
 def get_db():

@@ -1,8 +1,8 @@
-# Zylo Library — Digital Resources & Online Services
+# Kitabdar — Digital Resources & Online Services
 
 ## Digital Catalog
 
-Zylo Library maintains a digital catalog of over 1,000 books spanning more than 20 genres. The full catalog is searchable through the AI Library Assistant. Key genres available include:
+Kitabdar maintains a digital catalog of over 1,000 books spanning more than 20 genres. The full catalog is searchable through the AI Library Assistant. Key genres available include:
 
 - Classic Literature
 - Science Fiction
@@ -36,16 +36,19 @@ Every registered member has access to a personal dashboard at /dashboard. From t
 
 - View your current active loans
 - See due dates for each borrowed book
-- Return books with a single click
-- Browse featured books
+- Renew books with a single click
+- See and cancel your reservations
+- See your fines and borrowing limits
 - Track your reading history
 
-## Borrowing via the AI Chat
+## Your Books via the AI Chat
 
-You can borrow and return books entirely through the chat interface without ever needing to visit the library. Just tell the assistant:
+You can check, renew and reserve books through the chat interface. Books are issued and returned only by a librarian, at the library desk. Just tell the assistant:
 
-- "Borrow [book title]"
-- "Return [book title]"
+- "Is [book title] available?"
+- "Reserve [book title]"
+- "Renew [book title]"
+- "Do I owe any fines?"
 - "What books do I currently have?"
 
 ## eBook Resources (Coming Soon)
@@ -62,8 +65,8 @@ Our platform is designed with accessibility in mind:
 
 ## System Status
 
-The Zylo Library platform runs on a cloud-hosted Azure virtual machine with 99% uptime. The AI assistant is powered by Cerebras-accelerated Llama language models, providing ultra-fast response times.
+The Kitabdar platform runs on a cloud-hosted Azure virtual machine with 99% uptime. The AI assistant is powered by Cerebras-accelerated Llama language models, providing ultra-fast response times.
 
 ## API Access
 
-Developers and researchers interested in integrating with the Zylo Library API can view the full API documentation at: /docs (FastAPI auto-generated Swagger UI).
+Developers and researchers interested in integrating with the Kitabdar API can view the full API documentation at: /docs (FastAPI auto-generated Swagger UI).

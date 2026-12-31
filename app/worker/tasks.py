@@ -7,6 +7,7 @@ No file is written to disk at any point.
 """
 from __future__ import annotations
 
+import asyncio
 import io
 import os
 import smtplib
@@ -15,21 +16,26 @@ from datetime import datetime, timedelta, timezone
 from email.mime.application import MIMEApplication
 from email.mime.multipart import MIMEMultipart
 from email.mime.text import MIMEText
+from email.utils import formataddr
 
 # pyrefly: ignore [missing-import]
 from arq import Retry
 
 from reportlab.lib import colors
+from reportlab.lib.enums import TA_LEFT
 from reportlab.lib.pagesizes import A4
-from reportlab.lib.styles import getSampleStyleSheet
+from reportlab.lib.styles import ParagraphStyle, getSampleStyleSheet
 from reportlab.lib.units import cm
 from reportlab.platypus import (
-    SimpleDocTemplate, Paragraph, Spacer, Table, TableStyle, HRFlowable
+    SimpleDocTemplate, Paragraph, Spacer, Table, TableStyle
 )
 
 from ..core.config import settings
 from ..core.database import SessionLocal
+from ..library import reminders
+from ..library.circulation import in_words
 from ..library.model import Loan
+from ..library.printing import draw_logo, for_paragraph
 
 logger = logging.getLogger(__name__)
 
@@ -52,23 +58,23 @@ def _fetch_stats() -> dict:
     db = SessionLocal()
     from sqlalchemy.orm import joinedload
     try:
-        new_borrows = db.query(Loan).options(joinedload(Loan.book)).filter(
+        new_borrows = db.query(Loan).options(joinedload(Loan.book), joinedload(Loan.user)).filter(
             Loan.borrowed_at >= start,
             Loan.borrowed_at < end,
         ).all()
 
-        returns = db.query(Loan).options(joinedload(Loan.book)).filter(
+        returns = db.query(Loan).options(joinedload(Loan.book), joinedload(Loan.user)).filter(
             Loan.returned_at >= start,
             Loan.returned_at < end,
         ).all()
 
-        overdue = db.query(Loan).options(joinedload(Loan.book)).filter(
+        overdue = db.query(Loan).options(joinedload(Loan.book), joinedload(Loan.user)).filter(
             Loan.status == "borrowed",
             Loan.due_date < end,
         ).all()
 
         return {
-            "date": start.strftime("%B %d, %Y"),
+            "date": in_words(start),
             "new_borrows": new_borrows,
             "returns": returns,
             "overdue": overdue,
@@ -77,137 +83,110 @@ def _fetch_stats() -> dict:
         db.close()
 
 
+# The colours of the pages, see frontend-src/src/index.css
+GREEN, PALE_GREEN, RED, LINE, MUTED = (
+    colors.HexColor(code) for code in ("#0c6b4e", "#e1f0e9", "#b42318", "#d8dfdb", "#55635c"))
+
+
+def _count(number: int, word: str) -> str:
+    return f"{number} {word}{'' if number == 1 else 's'}"
+
+
+def _loan_table(heading: str, loans: list[Loan], last_column: str, last_value, colour, body) -> Table:
+    """A list of loans: the book, who has it, and one more column."""
+    rows = [[heading, "Member", last_column]]
+    for loan in loans:
+        name = loan.user.full_name or loan.user.username
+        rows.append([
+            # Paragraphs, so that long titles continue on the next line
+            Paragraph(for_paragraph(loan.book.title, 45), body),
+            Paragraph(f"{for_paragraph(name, 25)} ({loan.user.member_no})", body),
+            last_value(loan),
+        ])
+    table = Table(rows, colWidths=[7.5 * cm, 5 * cm, 3.5 * cm], repeatRows=1)
+    table.setStyle(TableStyle([
+        ("TEXTCOLOR", (0, 0), (-1, 0), colour),
+        ("FONTNAME", (0, 0), (-1, 0), "Helvetica-Bold"),
+        ("FONTSIZE", (0, 0), (-1, -1), 9),
+        ("LINEBELOW", (0, 0), (-1, 0), 1, colour),
+        ("LINEBELOW", (0, 1), (-1, -1), 0.5, LINE),
+        ("VALIGN", (0, 0), (-1, -1), "TOP"),
+        ("TOPPADDING", (0, 0), (-1, -1), 5),
+        ("BOTTOMPADDING", (0, 0), (-1, -1), 5),
+    ]))
+    return table
+
+
 def _build_pdf(stats: dict) -> bytes:
     """
     Build the daily report PDF entirely in memory using ReportLab.
     Returns the raw PDF bytes — nothing is written to disk.
     """
     buffer = io.BytesIO()
+    library = settings.LIBRARY_NAME
     doc = SimpleDocTemplate(
-        buffer,
-        pagesize=A4,
-        topMargin=2 * cm,
-        bottomMargin=2 * cm,
-        leftMargin=2.5 * cm,
-        rightMargin=2.5 * cm,
+        buffer, pagesize=A4, title=f"{library} daily report", author=library,
+        topMargin=2 * cm, bottomMargin=2 * cm, leftMargin=2.5 * cm, rightMargin=2.5 * cm,
     )
-
     styles = getSampleStyleSheet()
-    story = []
+    normal, heading = styles["Normal"], styles["Heading2"]
+    brand = ParagraphStyle("Brand", parent=normal, fontName="Helvetica-Bold", fontSize=11, textColor=GREEN)
+    title = ParagraphStyle("ReportTitle", parent=styles["Title"], alignment=TA_LEFT, spaceBefore=6, spaceAfter=2)
+    quiet = ParagraphStyle("Quiet", parent=normal, textColor=MUTED)
+    body = ParagraphStyle("Cell", parent=normal, fontSize=9, leading=11)
 
-    # ── Title ─────────────────────────────────────────────────────────────────
-    title_style = styles["Title"]
-    story.append(Paragraph("📚 Zylo Library — Daily Report", title_style))
-    story.append(Paragraph(f"Date: {stats['date']}", styles["Normal"]))
-    story.append(Spacer(1, 0.5 * cm))
-    story.append(HRFlowable(width="100%", thickness=1, color=colors.HexColor("#334155")))
-    story.append(Spacer(1, 0.5 * cm))
+    issued, returned, overdue = stats["new_borrows"], stats["returns"], stats["overdue"]
+    today = datetime.now(timezone.utc).date()
 
-    # ── Summary Table ─────────────────────────────────────────────────────────
-    summary_data = [
-        ["Metric", "Count"],
-        ["Books Borrowed Yesterday", str(len(stats["new_borrows"]))],
-        ["Books Returned Yesterday", str(len(stats["returns"]))],
-        ["Total Overdue (all time)", str(len(stats["overdue"]))],
-    ]
-    summary_table = Table(summary_data, colWidths=[11 * cm, 4 * cm])
-    summary_table.setStyle(TableStyle([
-        ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#1e3a5f")),
-        ("TEXTCOLOR",  (0, 0), (-1, 0), colors.white),
-        ("FONTNAME",   (0, 0), (-1, 0), "Helvetica-Bold"),
-        ("FONTSIZE",   (0, 0), (-1, 0), 11),
-        ("ALIGN",      (1, 0), (1, -1), "CENTER"),
-        ("ROWBACKGROUNDS", (0, 1), (-1, -1), [colors.HexColor("#f8fafc"), colors.HexColor("#e2e8f0")]),
-        ("GRID",       (0, 0), (-1, -1), 0.5, colors.HexColor("#cbd5e1")),
-        ("FONTNAME",   (0, 1), (-1, -1), "Helvetica"),
-        ("FONTSIZE",   (0, 1), (-1, -1), 10),
-        ("TOPPADDING",  (0, 0), (-1, -1), 6),
-        ("BOTTOMPADDING", (0, 0), (-1, -1), 6),
+    counts = Table(
+        [[str(len(issued)), str(len(returned)), str(len(overdue))], ["Books issued", "Books returned", "Overdue now"]],
+        colWidths=[16 * cm / 3] * 3, rowHeights=[1.1 * cm, 0.8 * cm],
+    )
+    counts.setStyle(TableStyle([
+        ("BACKGROUND", (0, 0), (-1, -1), PALE_GREEN),
+        ("LINEBEFORE", (1, 0), (-1, -1), 2, colors.white),
+        ("ALIGN", (0, 0), (-1, -1), "CENTER"),
+        ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
+        ("FONTNAME", (0, 0), (-1, 0), "Helvetica-Bold"),
+        ("FONTSIZE", (0, 0), (-1, 0), 20),
+        ("TEXTCOLOR", (0, 0), (-1, 0), GREEN),
+        ("TEXTCOLOR", (2, 0), (2, 0), RED if overdue else GREEN),
+        ("TEXTCOLOR", (0, 1), (-1, 1), MUTED),
     ]))
-    story.append(summary_table)
-    story.append(Spacer(1, 1 * cm))
 
-    # ── Borrowed Yesterday Detail ─────────────────────────────────────────────
-    story.append(Paragraph("New Borrows Yesterday", styles["Heading2"]))
-    story.append(Spacer(1, 0.25 * cm))
-    if stats["new_borrows"]:
-        borrow_data = [["#", "Book Title", "User ID", "Due Date"]]
-        for i, loan in enumerate(stats["new_borrows"], 1):
-            borrow_data.append([
-                str(i),
-                loan.book.title if loan.book else f"Book #{loan.book_id}",
-                str(loan.user_id),
-                loan.due_date.strftime("%Y-%m-%d"),
-            ])
-        t = Table(borrow_data, colWidths=[1 * cm, 9 * cm, 2.5 * cm, 3.5 * cm])
-        t.setStyle(TableStyle([
-            ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#0f766e")),
-            ("TEXTCOLOR",  (0, 0), (-1, 0), colors.white),
-            ("FONTNAME",   (0, 0), (-1, 0), "Helvetica-Bold"),
-            ("ROWBACKGROUNDS", (0, 1), (-1, -1), [colors.white, colors.HexColor("#f0fdf4")]),
-            ("GRID",       (0, 0), (-1, -1), 0.5, colors.HexColor("#d1fae5")),
-            ("FONTNAME",   (0, 1), (-1, -1), "Helvetica"),
-            ("FONTSIZE",   (0, 0), (-1, -1), 9),
-            ("TOPPADDING",  (0, 0), (-1, -1), 5),
-            ("BOTTOMPADDING", (0, 0), (-1, -1), 5),
-        ]))
-        story.append(t)
+    story = [
+        Paragraph(for_paragraph(library), brand),
+        Paragraph("Daily report", title),
+        Paragraph(stats["date"], quiet),
+        Spacer(1, 0.6 * cm),
+        counts,
+        Spacer(1, 0.8 * cm),
+        Paragraph("Books issued", heading),
+    ]
+    if issued:
+        story.append(_loan_table("Book", issued, "Due", lambda loan: in_words(loan.due_date), GREEN, body))
     else:
-        story.append(Paragraph("No books were borrowed yesterday.", styles["Normal"]))
-
-    story.append(Spacer(1, 1 * cm))
-
-    # ── Overdue Detail ────────────────────────────────────────────────────────
-    story.append(Paragraph("Currently Overdue Loans", styles["Heading2"]))
-    story.append(Spacer(1, 0.25 * cm))
-    if stats["overdue"]:
-        overdue_data = [["#", "Book Title", "User ID", "Due Date", "Days Overdue"]]
-        now = datetime.now(timezone.utc)
-        for i, loan in enumerate(stats["overdue"], 1):
-            due = loan.due_date
-            # Make both timezone-aware for comparison
-            if due.tzinfo is None:
-                due = due.replace(tzinfo=timezone.utc)
-            days_over = (now - due).days
-            overdue_data.append([
-                str(i),
-                loan.book.title if loan.book else f"Book #{loan.book_id}",
-                str(loan.user_id),
-                loan.due_date.strftime("%Y-%m-%d"),
-                str(days_over),
-            ])
-        t = Table(overdue_data, colWidths=[1 * cm, 8 * cm, 2 * cm, 2.5 * cm, 2.5 * cm])
-        t.setStyle(TableStyle([
-            ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#991b1b")),
-            ("TEXTCOLOR",  (0, 0), (-1, 0), colors.white),
-            ("FONTNAME",   (0, 0), (-1, 0), "Helvetica-Bold"),
-            ("ROWBACKGROUNDS", (0, 1), (-1, -1), [colors.white, colors.HexColor("#fff1f2")]),
-            ("GRID",       (0, 0), (-1, -1), 0.5, colors.HexColor("#fecaca")),
-            ("FONTNAME",   (0, 1), (-1, -1), "Helvetica"),
-            ("FONTSIZE",   (0, 0), (-1, -1), 9),
-            ("TOPPADDING",  (0, 0), (-1, -1), 5),
-            ("BOTTOMPADDING", (0, 0), (-1, -1), 5),
-        ]))
-        story.append(t)
+        story.append(Paragraph("No books were issued on this day.", quiet))
+    story += [Spacer(1, 0.6 * cm), Paragraph("Overdue now", heading)]
+    if overdue:
+        story.append(_loan_table(
+            "Book", overdue, "Late by", lambda loan: _count((today - loan.due_date.date()).days, "day"), RED, body))
     else:
-        story.append(Paragraph("No overdue loans. 🎉", styles["Normal"]))
+        story.append(Paragraph("No books are overdue.", quiet))
+    story += [
+        Spacer(1, 1 * cm),
+        Paragraph(f"Made by {for_paragraph(library)} on {in_words(today)}.", quiet),
+    ]
 
-    # ── Footer ────────────────────────────────────────────────────────────────
-    story.append(Spacer(1, 1 * cm))
-    story.append(HRFlowable(width="100%", thickness=0.5, color=colors.HexColor("#94a3b8")))
-    story.append(Spacer(1, 0.25 * cm))
-    story.append(Paragraph(
-        f"Generated automatically by Zylo Library Assistant · {datetime.now(timezone.utc).strftime('%Y-%m-%d %H:%M UTC')}",
-        styles["Normal"]
-    ))
+    def logo(canvas, _):
+        height = 1.6 * cm
+        draw_logo(canvas, A4[0] - doc.rightMargin - height, A4[1] - doc.topMargin - height, height)
 
-    doc.build(story)
-    pdf_bytes = buffer.getvalue()
-    buffer.close()
-    return pdf_bytes
+    doc.build(story, onFirstPage=logo)
+    return buffer.getvalue()
 
 
-def _send_email(pdf_bytes: bytes, report_date: str) -> None:
+def _send_email(pdf_bytes: bytes, stats: dict) -> None:
     """Send the PDF as an email attachment via SMTP.
 
     Set env var BREAK_EMAIL_FOR_TESTING=true to deliberately raise an error
@@ -221,18 +200,22 @@ def _send_email(pdf_bytes: bytes, report_date: str) -> None:
         return
 
     msg = MIMEMultipart()
-    msg["From"] = settings.SMTP_FROM
+    msg["From"] = formataddr((settings.LIBRARY_NAME, settings.SMTP_FROM))
     msg["To"] = settings.REPORT_EMAIL_TO
-    msg["Subject"] = f"📚 Zylo Library Daily Report — {report_date}"
+    msg["Subject"] = f"{settings.LIBRARY_NAME} daily report: {stats['date']}"
 
     body = (
         f"Hello,\n\n"
-        f"Please find attached the daily library activity report for {report_date}.\n\n"
-        f"This email was generated automatically by the Zylo Library Assistant.\n"
+        f"Here is what happened at the library on {stats['date']}:\n\n"
+        f"- {_count(len(stats['new_borrows']), 'book')} issued\n"
+        f"- {_count(len(stats['returns']), 'book')} returned\n"
+        f"- {_count(len(stats['overdue']), 'book')} overdue now\n\n"
+        f"The attached PDF has the details.\n\n"
+        f"{settings.LIBRARY_NAME}\nThis is an automatic email.\n"
     )
     msg.attach(MIMEText(body, "plain"))
 
-    filename = f"library_report_{report_date.replace(' ', '_')}.pdf"
+    filename = f"library_report_{stats['date'].replace(' ', '_').replace(',', '')}.pdf"
     attachment = MIMEApplication(pdf_bytes, _subtype="pdf")
     attachment.add_header("Content-Disposition", "attachment", filename=filename)
     msg.attach(attachment)
@@ -276,7 +259,7 @@ async def generate_and_email_report(ctx: dict) -> str:
 
     logger.info(f"[Report] Sending email (attempt {job_try})...")
     try:
-        _send_email(pdf_bytes, stats["date"])
+        _send_email(pdf_bytes, stats)
     except Exception as exc:
         if job_try < MAX_RETRIES:
             logger.warning(
@@ -318,91 +301,21 @@ async def generate_and_email_report(ctx: dict) -> str:
     return result
 
 
-# ── Session Document Ingestion Job ────────────────────────────────────────────
+# ── Reminder emails ───────────────────────────────────────────────────────────
 
-async def process_session_document(
-    ctx,
-    document_id: int,
-    file_path: str,
-    session_id: int,
-    user_id: int,
-    filename: str,
-    chunk_size: int = 1000,
-    chunk_overlap: int = 200,
-) -> str:
-    """
-    ARQ background job: extract → chunk → embed → index a user-uploaded file.
+async def _run_reminders(send) -> str:
+    """Send reminders in a thread, so that a slow mail server does not hold up other jobs."""
+    def run() -> int:
+        with SessionLocal() as db:
+            return send(db)
+    return f"{await asyncio.to_thread(run)} emails sent"
 
-    Steps
-    -----
-    1. Mark SessionDocument.status = 'processing'
-    2. Call ingest_session_document() — extract text, chunk, upsert to ChromaDB
-    3. On success: set status='ready' and record chunk_count
-    4. On failure: set status='failed' and record error_message
-    5. Delete the on-disk temp file in all cases
 
-    The ARQ ctx dict is injected by the worker and contains Redis settings.
-    """
-    from pathlib import Path as _Path
-    from datetime import datetime, timezone as _tz
-    from ..core.database import SessionLocal
-    from ..chat.model import SessionDocument
-    from ..library.rag import ingest_session_document
+async def email_loan_reminders(ctx: dict) -> str:
+    """ARQ task: remind members of books that are due soon or overdue."""
+    return await _run_reminders(reminders.send_loan_reminders)
 
-    db = SessionLocal()
-    file_path_obj = _Path(file_path)
 
-    try:
-        # ── 1. Mark as processing ────────────────────────────────────────────
-        doc = db.query(SessionDocument).filter(SessionDocument.id == document_id).first()
-        if not doc:
-            logger.error(f"[DocJob] SessionDocument {document_id} not found.")
-            return f"not_found:{document_id}"
-
-        doc.status = "processing"
-        doc.updated_at = datetime.now(_tz.utc)
-        db.commit()
-
-        # ── 2. Ingest ────────────────────────────────────────────────────────
-        chunk_count = ingest_session_document(
-            document_id=document_id,
-            session_id=session_id,
-            user_id=user_id,
-            filename=filename,
-            file_path=file_path_obj,
-            chunk_size=chunk_size,
-            chunk_overlap=chunk_overlap,
-        )
-
-        # ── 3. Mark ready ────────────────────────────────────────────────────
-        doc.status = "ready"
-        doc.chunk_count = chunk_count
-        doc.updated_at = datetime.now(_tz.utc)
-        db.commit()
-        logger.info(f"[DocJob] document_id={document_id} ready — {chunk_count} chunks.")
-        return f"ready:{document_id}:{chunk_count}"
-
-    except Exception as exc:
-        # ── 4. Mark failed ───────────────────────────────────────────────────
-        logger.exception(f"[DocJob] document_id={document_id} failed: {exc}")
-        try:
-            db.rollback()
-            doc = db.query(SessionDocument).filter(SessionDocument.id == document_id).first()
-            if doc:
-                doc.status = "failed"
-                doc.error_message = str(exc)[:2000]
-                doc.updated_at = datetime.now(_tz.utc)
-                db.commit()
-        except Exception as inner:
-            logger.exception(f"[DocJob] Failed to write error status: {inner}")
-        return f"failed:{document_id}:{exc}"
-
-    finally:
-        db.close()
-        # ── 5. Delete temp file ───────────────────────────────────────────────
-        try:
-            if file_path_obj.exists():
-                file_path_obj.unlink()
-                logger.info(f"[DocJob] Deleted temp file: {file_path_obj}")
-        except Exception as e:
-            logger.warning(f"[DocJob] Could not delete temp file {file_path_obj}: {e}")
+async def email_ready_books(ctx: dict) -> str:
+    """ARQ task: tell members that a reserved book is ready to collect."""
+    return await _run_reminders(reminders.send_ready_emails)

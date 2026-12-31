@@ -1,0 +1,241 @@
+import { ArrowLeft, X } from 'lucide-react'
+import { useEffect, useState } from 'react'
+import { said, t } from '../lib/language'
+import { useSession } from '../lib/session'
+
+export const inputClass =
+  'w-full bg-card border border-line rounded-lg px-3 py-2.5 text-sm text-ink hover:border-muted focus:outline-none focus:border-brand focus:ring-2 focus:ring-brand-soft disabled:opacity-60'
+
+const BUTTONS = {
+  main: 'bg-brand hover:bg-brand-dark text-on-brand border-transparent',
+  plain: 'bg-card hover:bg-soft text-ink border-line',
+  danger: 'bg-card hover:bg-bad-soft text-bad border-line',
+}
+
+// Texts given to the parts below may be in English: said() finds their Urdu
+
+export function Button({ look = 'plain', small, className = '', children, title, 'aria-label': label, ...props }) {
+  return (
+    <button
+      type="button"
+      className={`inline-flex items-center justify-center gap-2 rounded-lg border font-medium transition-colors disabled:opacity-50 disabled:pointer-events-none ${
+        small ? 'px-3 py-1.5 text-xs' : 'px-4 py-2.5 text-sm'} ${BUTTONS[look]} ${className}`}
+      title={said(title)}
+      aria-label={said(label)}
+      {...props}
+    >
+      {said(children)}
+    </button>
+  )
+}
+
+export const Spinner = () => (
+  <span role="status" aria-label={t('Loading')} className="block w-8 h-8 rounded-full border-[3px] border-line border-t-brand animate-spin" />
+)
+
+/** The content of one page, with its title at the top. */
+export function Page({ title, about, actions, children }) {
+  const { site } = useSession()
+  useEffect(() => { document.title = `${said(title)} · ${site.library}` }, [title, site.library])
+  return (
+    <div className="max-w-6xl mx-auto px-4 sm:px-8 py-6 sm:py-8 space-y-6">
+      <div className="flex flex-wrap items-end justify-between gap-3">
+        <div>
+          <h1 className="text-2xl font-bold">{said(title)}</h1>
+          {about && <p className="mt-1 text-sm text-muted">{said(about)}</p>}
+        </div>
+        {actions}
+      </div>
+      {children}
+    </div>
+  )
+}
+
+const TONES = {
+  good: 'bg-brand-soft text-brand border-brand',
+  warn: 'bg-warn-soft text-warn border-warn',
+  bad: 'bg-bad-soft text-bad border-bad',
+}
+
+/** What just happened. Stays in view while the page scrolls. news: { message, notes } or { error } */
+export function News({ news, onClose }) {
+  const tone = news?.error ? 'bad' : news?.notes?.length ? 'warn' : 'good'
+  return (
+    <div aria-live="assertive" className="sticky top-3 z-20 empty:hidden">
+      {news && (news.error || news.message) && (
+        <div className={`flex items-start gap-3 rounded-lg border px-4 py-3 text-sm shadow-lg ${TONES[tone]}`}>
+          <div className="flex-1">
+            {said(news.error ?? news.message)}
+            {news.notes?.map((note) => <strong key={note} className="block mt-1">{said(note)}</strong>)}
+          </div>
+          <button type="button" onClick={onClose} aria-label={t('Close this message')} className="p-0.5 rounded"><X size={16} /></button>
+        </div>
+      )}
+    </div>
+  )
+}
+
+export function Notice({ tone = 'warn', children }) {
+  return <div className={`rounded-lg px-4 py-3 text-sm ${TONES[tone]}`}>{said(children)}</div>
+}
+
+export function Badge({ tone, children }) {
+  return (
+    <span className={`inline-block rounded-md px-2 py-1 text-xs font-semibold whitespace-nowrap ${tone ? TONES[tone] : 'bg-soft text-muted'}`}>
+      {said(children)}
+    </span>
+  )
+}
+
+export function Panel({ title, about, actions, children }) {
+  return (
+    <section className="bg-card border border-line rounded-xl p-4 sm:p-5 min-w-0">
+      {(title || actions) && (
+        <div className="flex flex-wrap justify-between items-start gap-3 mb-4">
+          <div>
+            <h2 className="text-base font-semibold">{said(title)}</h2>
+            {about && <p className="mt-1 text-sm text-muted">{said(about)}</p>}
+          </div>
+          <div className="flex flex-wrap gap-2">{actions}</div>
+        </div>
+      )}
+      {children}
+    </section>
+  )
+}
+
+/** A list with the opened item beside it. Phones have no room for both, so they show one at a time. */
+export function ListAndDetail({ list, detail, empty, onBack }) {
+  return (
+    <div className="grid lg:grid-cols-2 gap-6 items-start">
+      <div className={`flex-col gap-6 min-w-0 ${detail ? 'hidden lg:flex' : 'flex'}`}>{list}</div>
+      <div className={`flex-col gap-6 min-w-0 ${detail ? 'flex' : 'hidden lg:flex'}`}>
+        {detail && <Button small className="lg:hidden self-start" onClick={onBack}><ArrowLeft size={14} aria-hidden className="rtl:-scale-x-100" /> {t('Back to the list')}</Button>}
+        {detail || <Panel><p className="text-sm text-muted">{said(empty)}</p></Panel>}
+      </div>
+    </div>
+  )
+}
+
+export function Field({ label, hint, children, className = '' }) {
+  return (
+    <label className={`block text-sm font-medium ${className}`}>
+      <span className="block mb-1.5">{said(label)}</span>
+      {children}
+      {hint && <span className="block mt-1 text-xs font-normal text-muted">{said(hint)}</span>}
+    </label>
+  )
+}
+
+/** A form whose values are kept here. fields: [{ name, label, hint, ...input props }] */
+export function DetailsForm({ fields, initial, submitLabel, onSubmit, children }) {
+  const [values, setValues] = useState(initial)
+  const [busy, setBusy] = useState(false)
+  useEffect(() => setValues(initial), [initial])
+
+  const submit = async (event) => {
+    event.preventDefault()
+    setBusy(true)
+    try {
+      await onSubmit(values)
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  return (
+    <form onSubmit={submit} className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+      {fields.map(({ name, label, hint, options, type = 'text', ...props }) => {
+        const change = (value) => setValues((old) => ({ ...old, [name]: value }))
+        if (type === 'checkbox') {
+          return (
+            <label key={name} className="flex items-center gap-2 text-sm font-medium self-end py-2.5">
+              <input type="checkbox" className="w-4 h-4 accent-brand" checked={Boolean(values[name])} onChange={(e) => change(e.target.checked)} />
+              {said(label)}
+            </label>
+          )
+        }
+        return (
+          <Field key={name} label={label} hint={hint}>
+            {options ? (
+              <select className={inputClass} value={values[name] ?? ''} onChange={(e) => change(e.target.value)} {...props}>
+                {options.map(([value, text]) => <option key={value} value={value}>{text}</option>)}
+              </select>
+            ) : (
+              <input type={type} dir={type === 'text' && values[name] ? 'auto' : undefined} className={inputClass} value={values[name] ?? ''} onChange={(e) => change(e.target.value)} {...props} />
+            )}
+          </Field>
+        )
+      })}
+      <div className="sm:col-span-2 flex flex-wrap gap-2">
+        <Button type="submit" look="main" disabled={busy}>{submitLabel}</Button>
+        {children}
+      </div>
+    </form>
+  )
+}
+
+/** A box for a barcode scanner, which types the number and presses Enter. */
+export function ScanBox({ label, hint, placeholder, buttonLabel, onScan, look = 'main', numeric = true, inputRef, disabled, autoFocus }) {
+  const [value, setValue] = useState('')
+  const [busy, setBusy] = useState(false)
+
+  const submit = async (event) => {
+    event.preventDefault()
+    const text = value.trim()
+    if (!text || busy) return
+    setBusy(true)
+    try {
+      await onScan(numeric ? Number(text) : text)
+      setValue('')
+    } catch {
+      event.target.querySelector('input').select() // already reported; let the next scan replace it
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  return (
+    <form onSubmit={submit}>
+      <Field label={label} hint={hint}>
+        <div className="flex gap-2">
+          <input
+            ref={inputRef}
+            className={inputClass}
+            dir={value && !numeric ? 'auto' : undefined}
+            value={value}
+            onChange={(e) => setValue(e.target.value)}
+            placeholder={said(placeholder)}
+            disabled={disabled}
+            autoFocus={autoFocus}
+            autoComplete="off"
+            {...(numeric && { inputMode: 'numeric', pattern: '\\s*[0-9]{1,9}\\s*', title: t('The number on the label') })}
+          />
+          <Button type="submit" look={look} className="shrink-0" disabled={disabled || busy}>{buttonLabel}</Button>
+        </div>
+      </Field>
+    </form>
+  )
+}
+
+export function DataTable({ columns, rows, empty = 'Nothing to show.' }) {
+  if (!rows.length) return <p className="text-sm text-muted py-2">{said(empty)}</p>
+  return (
+    <div className="overflow-x-auto -mx-1 px-1">
+      <table className="w-full text-start text-sm border-collapse">
+        <thead>
+          <tr className="border-b border-line text-xs text-muted">
+            {columns.map((column, i) => <th key={i} className="pb-2 pe-4 last:pe-0 text-start font-medium whitespace-nowrap">{said(column)}</th>)}
+          </tr>
+        </thead>
+        <tbody>
+          {rows.map((cells, i) => (
+            <tr key={i} className="border-b border-line last:border-0">
+              {cells.map((cell, j) => <td key={j} className="py-2.5 pe-4 last:pe-0 align-top">{cell}</td>)}
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
+  )
+}

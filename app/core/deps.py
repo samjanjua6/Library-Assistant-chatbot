@@ -25,13 +25,7 @@ def get_current_user(
         detail="Could not validate credentials",
         headers={"WWW-Authenticate": "Bearer"},
     )
-    payload = decode_access_token(token)
-    if payload is None:
-        raise exc
-    user_id: str | None = payload.get("sub")
-    if user_id is None:
-        raise exc
-    user = db.get(User, int(user_id))
+    user = get_current_user_ws(token, db)
     if user is None:
         raise exc
     return user
@@ -39,15 +33,14 @@ def get_current_user(
 
 def get_current_user_ws(token: str | None, db: Session) -> User | None:
     """WebSocket variant: returns None instead of raising (browsers cannot receive HTTP 401 on WS)."""
-    if not token:
+    payload = decode_access_token(token) if token else None
+    if payload is None or payload.get("sub") is None:
         return None
-    payload = decode_access_token(token)
-    if payload is None:
+    user = db.get(User, int(payload["sub"]))
+    # Tokens from before versions existed count as version 0
+    if user is None or payload.get("ver", 0) != user.token_version:
         return None
-    user_id: str | None = payload.get("sub")
-    if user_id is None:
-        return None
-    return db.get(User, int(user_id))
+    return user
 
 
 def get_current_admin_user(user: User = Depends(get_current_user)) -> User:

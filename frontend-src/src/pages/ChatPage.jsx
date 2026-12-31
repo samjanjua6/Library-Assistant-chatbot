@@ -1,16 +1,28 @@
-import { useState, useEffect, useRef, useCallback } from 'react'
-import { useNavigate } from 'react-router-dom'
-import TopBar from '../components/TopBar'
-import MessageList from '../components/MessageList'
+import { History, Paperclip, Plus, Trash2, X } from 'lucide-react'
+import { useCallback, useEffect, useRef, useState } from 'react'
+import { flushSync } from 'react-dom'
+import { useSearchParams } from 'react-router-dom'
 import ChatInput from '../components/ChatInput'
-import Sidebar from '../components/Sidebar'
-import AnimatedMeshBackground from '../components/AnimatedMeshBackground'
+import ConfirmModal from '../components/ConfirmModal'
+import MessageList from '../components/MessageList'
+import { Button, Notice } from '../components/ui'
+import { day, getJson, request, sendJson } from '../lib/api'
+import { said, t } from '../lib/language'
+import { useSession } from '../lib/session'
 
 const DONE_SENTINEL = '[DONE]'
+const SUGGESTIONS = [
+  'Which books do you have by Allama Iqbal?',
+  'When are my books due?',
+  'How many books can I borrow?',
+  'What happens if I return a book late?',
+]
 
 function useWebSocket(token, sessionId, onChunk, onStatusChange, skipReconnectRef) {
   const wsRef = useRef(null)
   const reconnectTimer = useRef(null)
+  // The chat may have got its id after the connection was opened, so reconnect to the current one
+  const connectRef = useRef(null)
 
   const connect = useCallback(() => {
     if (wsRef.current?.readyState === WebSocket.OPEN) {
@@ -42,13 +54,14 @@ function useWebSocket(token, sessionId, onChunk, onStatusChange, skipReconnectRe
       if (e.code === 1008) {
         onStatusChange('expired')
       } else if (e.code !== 1000) {
-        reconnectTimer.current = setTimeout(connect, 3000)
+        reconnectTimer.current = setTimeout(() => connectRef.current(), 3000)
       }
     }
     ws.onerror = () => { if (wsRef.current === ws) onStatusChange('error') }
   }, [token, sessionId, onChunk, onStatusChange, skipReconnectRef])
 
   useEffect(() => {
+    connectRef.current = connect
     connect()
     return () => {
       clearTimeout(reconnectTimer.current)
@@ -69,111 +82,70 @@ function useWebSocket(token, sessionId, onChunk, onStatusChange, skipReconnectRe
 }
 
 export default function ChatPage() {
-  const navigate = useNavigate()
-
-  // ── Handle Google OAuth redirect (?token=...&username=...)
-  useEffect(() => {
-    const params = new URLSearchParams(window.location.search)
-    const urlToken    = params.get('token')
-    const urlUsername = params.get('username')
-    if (urlToken) {
-      localStorage.setItem('zylo_token',    urlToken)
-      localStorage.setItem('zylo_username', urlUsername || 'You')
-      // Force a clean reload so the app re-initializes with the new token
-      window.location.replace('/chat')
-    }
-  }, [])
-
-  const token    = localStorage.getItem('zylo_token') ?? ''
-  const username = localStorage.getItem('zylo_username') ?? 'You'
+  const [params, setParams] = useSearchParams()
+  const { token, user, site, signOut } = useSession()
 
   const [messages, setMessages]     = useState([])
-  const [wsStatus, setWsStatus]     = useState('offline')
+  const [draft, setDraft]           = useState('')
+  const [isOnline, setIsOnline]     = useState(false)
+  const [isLost, setIsLost]         = useState(false) // stays on while reconnecting
   const [isStreaming, setIsStreaming] = useState(false)
   const [toolStatus, setToolStatus] = useState('')
   const [sessions, setSessions] = useState([])
-  const [activeSessionId, setActiveSessionId] = useState(null)
+  const [showHistory, setShowHistory] = useState(false)
+  const [chatToDelete, setChatToDelete] = useState(null)
+  // Coming back from another page continues the same chat
+  const [activeSessionId, setActiveSessionId] = useState(() => Number(sessionStorage.getItem('zylo_chat')) || null)
   const skipWsReconnectRef = useRef(false)
-  const [showSidebar, setShowSidebar] = useState(true)
+  // The chat that is already on screen. Loading it again would overwrite the reply being written.
+  const shownSessionRef = useRef(null)
+
+  useEffect(() => { document.title = `${t('Assistant')} · ${site.library}` }, [site.library])
+  useEffect(() => {
+    if (activeSessionId) sessionStorage.setItem('zylo_chat', activeSessionId)
+    else sessionStorage.removeItem('zylo_chat')
+  }, [activeSessionId])
+
+  // Another page can bring a question along: /chat?ask=...
+  useEffect(() => {
+    if (!params.get('ask')) return
+    setDraft(params.get('ask'))
+    setParams({}, { replace: true })
+  }, [params, setParams])
 
   // ── Session document state ──────────────────────────────────────────────────
-  const [activeDocumentId, setActiveDocumentId] = useState(null)
   const [activeDocumentName, setActiveDocumentName] = useState('')
   const [uploadStatus, setUploadStatus] = useState(null) // null | 'uploading' | 'processing' | 'ready' | 'failed'
   const [uploadError, setUploadError] = useState('')
-  const [autoFillText, setAutoFillText] = useState('')
   const docPollRef = useRef(null)
 
-  // Fetch all sessions on mount
-  const fetchSessions = useCallback(async () => {
-    try {
-      const res = await fetch('/api/chat/sessions', {
-        headers: { 'Authorization': `Bearer ${token}` }
-      })
-      if (res.ok) {
-        const data = await res.json()
-        setSessions(data)
-        if (data.length > 0 && !activeSessionId) {
-          setActiveSessionId(data[0].id)
-        }
-      }
-    } catch (err) {
-      console.error("Failed to fetch sessions", err)
-    }
-  }, [token, activeSessionId])
-
-  useEffect(() => {
-    fetchSessions()
-  }, [fetchSessions])
+  const fetchSessions = useCallback(() => getJson('/api/chat/sessions').then(setSessions).catch(() => {}), [])
+  useEffect(() => { fetchSessions() }, [fetchSessions])
 
   // Fetch messages when active session changes
   useEffect(() => {
     if (!activeSessionId) {
+      shownSessionRef.current = null
       setMessages([])
       return
     }
-    
-    async function fetchMessages() {
-      try {
-        const res = await fetch(`/api/chat/sessions/${activeSessionId}/messages`, {
-          headers: { 'Authorization': `Bearer ${token}` }
-        })
-        if (res.ok) {
-          const data = await res.json()
-          setMessages(data.map(m => ({
-            id: m.id,
-            text: m.content,
-            type: m.role === 'model' ? 'bot' : 'user',
-            streaming: false
-          })))
-        }
-      } catch (err) {
-        console.error("Failed to fetch messages", err)
-      }
-    }
-    fetchMessages()
-  }, [activeSessionId, token])
+    if (shownSessionRef.current === activeSessionId) return
+    shownSessionRef.current = activeSessionId
 
-  const createNewSession = async () => {
-    // Do not create a new session if the current session has no user messages
-    const hasUserMessages = messages.some(m => m.type === 'user');
-    if (!hasUserMessages) return;
+    getJson(`/api/chat/sessions/${activeSessionId}/messages`).then((data) => {
+      // Another chat may have been opened while this one was loading
+      if (shownSessionRef.current !== activeSessionId) return
+      setMessages(data.map((m) => ({ id: m.id, text: m.content, type: m.role === 'model' ? 'bot' : 'user', streaming: false })))
+    }).catch(() => {
+      if (shownSessionRef.current === activeSessionId) setActiveSessionId(null) // deleted in the meantime
+    })
+  }, [activeSessionId])
 
-    try {
-      const res = await fetch('/api/chat/sessions', {
-        method: 'POST',
-        headers: { 'Authorization': `Bearer ${token}` }
-      })
-      if (res.ok) {
-        const newSession = await res.json()
-        setSessions(prev => [newSession, ...prev])
-        skipWsReconnectRef.current = false
-        setActiveSessionId(newSession.id)
-        setMessages([])
-      }
-    } catch (err) {
-      console.error("Failed to create new session", err)
-    }
+  const openChat = (id) => {
+    skipWsReconnectRef.current = false
+    setActiveSessionId(id)
+    setMessages((old) => (id === activeSessionId ? old : []))
+    setShowHistory(false)
   }
 
   // Append a brand-new message bubble
@@ -220,28 +192,12 @@ export default function ChatPage() {
   const handleChunk = useCallback((data) => {
     if (data.startsWith('[SESSION_ID:')) {
       const newId = parseInt(data.replace('[SESSION_ID:', '').replace(']', ''))
-      skipWsReconnectRef.current = true
-      setActiveSessionId(newId)
-      fetchSessions() // to refresh sidebar
-      return
-    }
-    if (data.startsWith('[USAGE:')) {
-      const usageJson = data.replace('[USAGE:', '').replace(/\]$/, '')
-      try {
-        const usage = JSON.parse(usageJson)
-        setMessages(prev => {
-          const copy = [...prev]
-          for (let i = copy.length - 1; i >= 0; i--) {
-            if (copy[i].type === 'bot') {
-              copy[i] = { ...copy[i], usage }
-              break
-            }
-          }
-          return copy
-        })
-      } catch (e) {
-        console.error("Failed to parse token usage statistics:", e)
+      if (shownSessionRef.current !== newId) {
+        shownSessionRef.current = newId
+        skipWsReconnectRef.current = true
+        setActiveSessionId(newId)
       }
+      fetchSessions() // to refresh sidebar
       return
     }
     if (data.startsWith('[METRICS:')) {
@@ -286,7 +242,6 @@ export default function ChatPage() {
       try {
         const json = data.replace('[DOC_READY:', '').replace(/\]$/, '')
         const info = JSON.parse(json)
-        setActiveDocumentId(info.document_id)
         setActiveDocumentName(info.filename)
         setUploadStatus('ready')
       } catch (e) { /* ignore */ }
@@ -297,13 +252,12 @@ export default function ChatPage() {
         const json = data.replace('[DOC_STATUS:', '').replace(/\]$/, '')
         const info = JSON.parse(json)
         if (info.status === 'ready') {
-          setActiveDocumentId(info.document_id)
           setActiveDocumentName(info.filename)
           setUploadStatus('ready')
           if (docPollRef.current) clearInterval(docPollRef.current)
         } else if (info.status === 'failed') {
           setUploadStatus('failed')
-          setUploadError(info.error_message || 'Processing failed.')
+          setUploadError(said(info.error_message || 'The file could not be read.'))
           if (docPollRef.current) clearInterval(docPollRef.current)
         } else {
           // 'pending' and 'processing' both show the spinner — 'pending' means
@@ -315,7 +269,7 @@ export default function ChatPage() {
     }
     if (data.startsWith('[STATUS:')) {
       const statusMsg = data.replace('[STATUS:', '').replace(/\]$/, '')
-      setToolStatus(statusMsg)
+      setToolStatus(said(statusMsg))
       return
     }
     // First non-DONE message after quiet period → start a new bubble
@@ -334,214 +288,167 @@ export default function ChatPage() {
   }, [startBotStream, appendToLastBot, finishBotStream, fetchSessions])
 
   const handleStatus = useCallback((status) => {
-    setWsStatus(status)
-    if (status === 'expired') {
-      addMessage('⚠ Session expired. Redirecting to login…', 'system')
-      localStorage.removeItem('zylo_token')
-      localStorage.removeItem('zylo_username')
-      setTimeout(() => navigate('/login', { replace: true }), 1800)
-    } else if (status === 'error') {
-      addMessage('Connection error — check the backend.', 'system')
+    setIsOnline(status === 'online')
+    if (status === 'online') setIsLost(false)
+    else {
+      // The rest of a reply that was being written will not come any more
+      finishBotStream()
+      streamingRef.current = false
+      setToolStatus('')
+      if (status !== 'connecting') setIsLost(true)
     }
-  }, [addMessage, navigate])
+    if (status === 'expired') signOut('/login?expired=1')
+  }, [finishBotStream, signOut])
 
   const { send } = useWebSocket(token, activeSessionId, handleChunk, handleStatus, skipWsReconnectRef)
 
-  // ── File upload handler ─────────────────────────────────────────────────────
-  const handleFileUpload = useCallback(async (file) => {
-    if (!activeSessionId) return
+  // The file shown above the input belongs to one chat, so forget it when another one is opened
+  useEffect(() => () => {
+    clearInterval(docPollRef.current)
+    setUploadStatus(null)
+    setActiveDocumentName('')
+  }, [activeSessionId])
 
-    // 1. Image OCR handling
-    if (file.type.startsWith('image/')) {
-      setUploadStatus('uploading')
+  // ── File upload handler ─────────────────────────────────────────────────────
+  /** A file belongs to a chat, so start one when there is none yet. */
+  const chatForFile = async () => {
+    if (activeSessionId) return activeSessionId
+    const { id } = await sendJson('/api/chat/sessions')
+    shownSessionRef.current = id
+    skipWsReconnectRef.current = false
+    // Opening a chat clears the file above the box, so that has to happen before the new file is shown
+    flushSync(() => setActiveSessionId(id))
+    fetchSessions()
+    return id
+  }
+
+  const handleFileUpload = async (file) => {
+    const isPicture = /\.(jpe?g|png|webp)$/i.test(file.name)
+    clearInterval(docPollRef.current)
+    try {
+      const id = await chatForFile()
       setUploadError('')
       setActiveDocumentName(file.name)
-      
-      const formData = new FormData()
-      formData.append('file', file)
-      
-      try {
-        const res = await fetch(`/api/chat/sessions/${activeSessionId}/upload-image`, {
-          method: 'POST',
-          headers: { 'Authorization': `Bearer ${token}` },
-          body: formData,
-        })
-        const data = await res.json()
-        if (!res.ok) {
-          setUploadStatus('failed')
-          setUploadError(data.detail || 'Image OCR failed.')
-          return
-        }
-        
-        // Success
-        setAutoFillText(data.text)
-        setUploadStatus(null) // clear status pill since we are done
-      } catch (err) {
-        setUploadStatus('failed')
-        setUploadError('Network error during image upload.')
+      setUploadStatus('uploading')
+      const body = new FormData()
+      body.append('file', file)
+      const path = `/api/chat/sessions/${id}/${isPicture ? 'upload-image' : 'upload'}`
+      const answer = await (await request(path, { method: 'POST', body })).json()
+      if (isPicture) {
+        // The text in the picture goes into the box, where it can be corrected before sending
+        setDraft((old) => (old ? `${old}\n\n${answer.text}` : answer.text))
+        setUploadStatus(null)
+      } else {
+        // The server reads the file after answering, so ask every 2 seconds if it is ready
+        setUploadStatus('processing')
+        docPollRef.current = setInterval(() => send(`[CHECK_DOC:${answer.document_id}]`), 2000)
       }
-      return
-    }
-
-    // 2. RAG Document handling
-    setUploadStatus('uploading')
-    setUploadError('')
-    setActiveDocumentId(null)
-    setActiveDocumentName(file.name)
-    if (docPollRef.current) clearInterval(docPollRef.current)
-
-    const formData = new FormData()
-    formData.append('file', file)
-
-    try {
-      const res = await fetch(`/api/chat/sessions/${activeSessionId}/upload`, {
-        method: 'POST',
-        headers: { 'Authorization': `Bearer ${token}` },
-        body: formData,
-      })
-      const data = await res.json()
-      if (!res.ok) {
-        setUploadStatus('failed')
-        setUploadError(data.detail || 'Upload failed.')
-        return
-      }
-
-      const docId = data.document_id
-      // If the server already processed it synchronously (Redis down fallback),
-      // still notify the backend WebSocket so it sets active_document before
-      // the user sends their first question.
-      if (data.status === 'ready') {
-        setActiveDocumentId(docId)
-        setUploadStatus('ready')
-        // One ping so the WS handler updates its active_document reference
-        setTimeout(() => send(`[CHECK_DOC:${docId}]`), 300)
-        return
-      }
-
-      // Otherwise poll via WebSocket [CHECK_DOC:] frames every 2 seconds
-      setUploadStatus('processing')
-      docPollRef.current = setInterval(() => {
-        send(`[CHECK_DOC:${docId}]`)
-      }, 2000)
-
-      // Safety timeout: stop polling after 90 seconds
-      setTimeout(() => {
-        if (docPollRef.current) {
-          clearInterval(docPollRef.current)
-          docPollRef.current = null
-        }
-      }, 90000)
-
-    } catch (err) {
+    } catch (e) {
       setUploadStatus('failed')
-      setUploadError('Network error during upload.')
+      setUploadError(e.message)
     }
-  }, [activeSessionId, token, send])
+  }
 
-  function handleSend(text) {
-    if (!text.trim() || wsStatus !== 'online' || isStreaming) return
+  const handleSend = (text) => {
+    if (!isOnline || isStreaming || toolStatus) return
     streamingRef.current = false
-    setToolStatus('')
     addMessage(text, 'user')
     send(text)
+    setDraft('')
+    setToolStatus(t('Thinking…'))
   }
 
-  function handleLogout() {
-    localStorage.removeItem('zylo_token')
-    localStorage.removeItem('zylo_username')
-    navigate('/login', { replace: true })
-  }
-
-  const deleteSession = async (id) => {
+  const deleteChat = async (id) => {
     try {
-      const res = await fetch(`/api/chat/sessions/${id}`, {
-        method: 'DELETE',
-        headers: { 'Authorization': `Bearer ${token}` }
-      })
-      if (res.ok) {
-        setSessions(prev => prev.filter(s => s.id !== id))
-        if (activeSessionId === id) {
-          setActiveSessionId(null)
-          setMessages([])
-        }
-      }
-    } catch (err) {
-      console.error("Failed to delete session", err)
+      await request(`/api/chat/sessions/${id}`, { method: 'DELETE' })
+      setSessions((prev) => prev.filter((s) => s.id !== id))
+      if (activeSessionId === id) openChat(null)
+    } catch (e) {
+      setUploadStatus('failed')
+      setUploadError(e.message)
     }
   }
 
+  // The page greets people itself, so what the assistant said before the first question is left out
+  const firstQuestion = messages.findIndex((m) => m.type === 'user')
+  const conversation = firstQuestion < 0 ? [] : messages.slice(firstQuestion)
+
   return (
-    <div className="flex flex-col h-screen overflow-hidden relative font-sans text-white">
-      <AnimatedMeshBackground />
-      <TopBar 
-        username={username} 
-        wsStatus={wsStatus} 
-        onLogout={handleLogout} 
-        onToggleSidebar={() => setShowSidebar(!showSidebar)}
-        isSidebarOpen={showSidebar}
-        onDashboard={() => navigate('/dashboard')}
-        onAdmin={() => navigate('/admin')}
+    <div className="h-full flex flex-col">
+      <ConfirmModal
+        isOpen={Boolean(chatToDelete)}
+        onClose={() => setChatToDelete(null)}
+        onConfirm={() => deleteChat(chatToDelete.id)}
+        title={t('Delete this chat?')}
+        message={t('"{name}" and its files will be deleted. This cannot be undone.', { name: chatToDelete?.title || t('New chat') })}
+        confirmText={t('Delete')}
       />
-      <div className="flex flex-1 overflow-hidden">
-        <Sidebar
-          sessions={sessions}
-          activeSessionId={activeSessionId}
-          onSelectSession={(id) => {
-            skipWsReconnectRef.current = false
-            setActiveSessionId(id)
-          }}
-          onNewSession={createNewSession}
-          onDeleteSession={deleteSession}
-          isOpen={showSidebar}
-        />
-        <div className="flex flex-col flex-1 min-w-0">
-          <MessageList messages={messages} username={username} toolStatus={toolStatus} />
-
-          {/* ── Document status pill ───────────────────────────────────── */}
-          {uploadStatus && (
-            <div
-              className="mx-6 mb-2 px-4 py-2 rounded-xl text-xs flex items-center gap-2 border"
-              style={{
-                background: uploadStatus === 'ready' ? 'rgba(16,185,129,0.12)'
-                  : uploadStatus === 'failed' ? 'rgba(239,68,68,0.12)'
-                  : 'rgba(99,102,241,0.12)',
-                borderColor: uploadStatus === 'ready' ? 'rgba(16,185,129,0.3)'
-                  : uploadStatus === 'failed' ? 'rgba(239,68,68,0.3)'
-                  : 'rgba(99,102,241,0.3)',
-                color: uploadStatus === 'ready' ? '#34d399'
-                  : uploadStatus === 'failed' ? '#f87171'
-                  : '#a5b4fc',
-              }}
-            >
-              {uploadStatus === 'uploading' && (
-                <><span className="w-3 h-3 rounded-full border-2 border-t-indigo-400 border-r-indigo-400 border-b-transparent border-l-transparent animate-spin" />Uploading {activeDocumentName}…</>
-              )}
-              {uploadStatus === 'processing' && (
-                <><span className="w-3 h-3 rounded-full border-2 border-t-indigo-400 border-r-indigo-400 border-b-transparent border-l-transparent animate-spin" />Indexing {activeDocumentName}…<span className="ml-1 opacity-60">(this may take a few seconds)</span></>
-              )}
-              {uploadStatus === 'ready' && (
-                <><span>📎</span><span className="font-medium">{activeDocumentName}</span><span className="opacity-70">ready — you can now ask questions about this file</span>
-                  <button onClick={() => { setUploadStatus(null); setActiveDocumentId(null); setActiveDocumentName('') }} className="ml-auto opacity-50 hover:opacity-100 text-base leading-none">×</button>
-                </>
-              )}
-              {uploadStatus === 'failed' && (
-                <><span>⚠</span><span>{uploadError || 'Processing failed.'}</span>
-                  <button onClick={() => setUploadStatus(null)} className="ml-auto opacity-50 hover:opacity-100 text-base leading-none">×</button>
-                </>
-              )}
-            </div>
-          )}
-
-          <ChatInput
-            onSend={handleSend}
-            disabled={wsStatus !== 'online'}
-            isStreaming={isStreaming}
-            onFileUpload={handleFileUpload}
-            sessionId={activeSessionId}
-            autoFillText={autoFillText}
-            setAutoFillText={setAutoFillText}
-          />
+      <div className="border-b border-line bg-card lg:bg-transparent">
+        <div className="max-w-3xl mx-auto px-4 py-3 flex items-center justify-between gap-2">
+          <h1 className="text-lg font-bold">{t('Assistant')}</h1>
+          <div className="flex gap-2">
+            {sessions.length > 0 && (
+              <Button small aria-expanded={showHistory} onClick={() => { setShowHistory(!showHistory); fetchSessions() }}>
+                <History size={14} aria-hidden /> {t('Past chats')}
+              </Button>
+            )}
+            {conversation.length > 0 && <Button small onClick={() => openChat(null)}><Plus size={14} aria-hidden /> {t('New chat')}</Button>}
+          </div>
         </div>
+      </div>
+
+      <div className="flex-1 min-h-0 overflow-y-auto">
+        <div className="max-w-3xl mx-auto px-4 py-6">
+          {showHistory ? (
+            <ul className="divide-y divide-line rounded-xl border border-line bg-card">
+              {sessions.map((chat) => (
+                <li key={chat.id} className="flex items-center">
+                  <button type="button" onClick={() => openChat(chat.id)} aria-current={chat.id === activeSessionId || undefined} className="flex-1 min-w-0 px-4 py-3 text-start hover:bg-soft">
+                    <span className={`block truncate text-sm font-medium ${chat.id === activeSessionId ? 'text-brand' : ''}`}><bdi>{chat.title || t('New chat')}</bdi></span>
+                    <span className="text-xs text-muted">{day(chat.created_at)}</span>
+                  </button>
+                  <button type="button" onClick={() => setChatToDelete(chat)} aria-label={t('Delete {name}', { name: chat.title || t('New chat') })} className="m-1.5 p-2.5 rounded-lg text-muted hover:text-bad hover:bg-bad-soft">
+                    <Trash2 size={16} />
+                  </button>
+                </li>
+              ))}
+              {sessions.length === 0 && <li className="px-4 py-6 text-sm text-muted text-center">{t('No past chats.')}</li>}
+            </ul>
+          ) : conversation.length === 0 ? (
+            <div className="py-6 sm:py-14">
+              <h2 className="text-2xl font-bold">{t('Hello {name}, what can I help you find?', { name: user.username })}</h2>
+              <p className="mt-2 text-muted">{t('I can search the library, reserve and renew books, and explain the rules. You collect and return books at the desk.')}</p>
+              <div className="mt-6 grid sm:grid-cols-2 gap-2">
+                {SUGGESTIONS.map((question) => (
+                  <button key={question} type="button" disabled={!isOnline} onClick={() => handleSend(t(question))} className="rounded-lg border border-line bg-card px-4 py-3 text-start text-sm hover:border-brand hover:bg-brand-soft disabled:opacity-60">
+                    {t(question)}
+                  </button>
+                ))}
+              </div>
+            </div>
+          ) : <MessageList messages={conversation} status={toolStatus} />}
+        </div>
+      </div>
+
+      <div className="max-w-3xl w-full mx-auto px-4 pb-4 pt-2 space-y-2">
+        {isLost && <Notice>{t('The connection was lost. Trying to connect again…')}</Notice>}
+        {uploadStatus && (
+          <div role="status" className={`flex items-center gap-2 rounded-lg px-3 py-2 text-sm ${uploadStatus === 'failed' ? 'bg-bad-soft text-bad' : 'bg-soft'}`}>
+            <Paperclip size={14} aria-hidden className="shrink-0" />
+            <span className="flex-1 min-w-0 break-words">
+              {uploadStatus === 'failed' ? uploadError
+                : uploadStatus === 'ready' ? t('{name} is ready. You can ask about it now.', { name: activeDocumentName })
+                  : t('Reading {name}…', { name: activeDocumentName })}
+            </span>
+            {['ready', 'failed'].includes(uploadStatus) && (
+              <button type="button" onClick={() => setUploadStatus(null)} aria-label={t('Close this message')} className="p-1 rounded"><X size={14} /></button>
+            )}
+          </div>
+        )}
+        <ChatInput
+          text={draft} onChange={setDraft} onSend={handleSend} disabled={!isOnline || isStreaming || Boolean(toolStatus)}
+          onFile={handleFileUpload} onProblem={(problem) => { setUploadStatus('failed'); setUploadError(problem) }}
+        />
       </div>
     </div>
   )

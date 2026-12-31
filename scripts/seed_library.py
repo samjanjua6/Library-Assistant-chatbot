@@ -3,6 +3,7 @@ import os
 sys.path.append(os.path.abspath(os.path.join(os.path.dirname(__file__), '..')))
 
 from app.core.database import SessionLocal, engine, Base
+from app.library.circulation import upgrade_library
 from app.library.model import Book
 
 def seed():
@@ -32,6 +33,7 @@ def seed():
         
         db.add_all(books)
         db.commit()
+        upgrade_library(db)  # gives every copy its accession number
         print("Database seeded with books successfully!")
     except Exception as e:
         print("Error seeding database:", e)

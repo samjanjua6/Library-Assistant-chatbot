@@ -13,6 +13,8 @@ export default defineConfig({
     },
   },
   build: {
+    // Browsers since the end of 2023. For older ones the build would replace :dir(rtl) with a guess by language
+    cssTarget: ['chrome120', 'edge120', 'firefox121', 'safari17'],
     outDir: '../frontend/dist',
     emptyOutDir: true,
   },

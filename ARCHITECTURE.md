@@ -1,13 +1,13 @@
-# Zylo English Learning AI — Architecture & Flow Guide
+# Kitabdar — Architecture & Flow Guide
 
-This document explains the entire design, folder structure, and connection flows of the Zylo project, showing how the frontend, backend, database, and LLM APIs work together.
+This document explains the entire design, folder structure, and connection flows of the Kitabdar project, showing how the frontend, backend, database, and LLM APIs work together.
 
 ---
 
 ## 1. High-Level Architecture
 
-Zylo is a unified single-server application containing:
-1.  **Frontend (React SPA)**: Located in `frontend-src/`. Built using **Vite**, **Tailwind CSS**, and **Framer Motion** (for smooth sliding animations). It compiles into static HTML/JS/CSS assets inside `frontend/dist/`.
+Kitabdar is a unified single-server application containing:
+1.  **Frontend (React SPA)**: Located in `frontend-src/`. Built using **Vite** and **Tailwind CSS**. It compiles into static HTML/JS/CSS assets inside `frontend/dist/`.
 2.  **Backend (FastAPI)**: Located in `app/`. It serves the compiled React frontend statically, provides REST API endpoints, hosts secure WebSockets, and integrates with the Groq Cloud API.
 3.  **Database (PostgreSQL)**: Connected via **SQLAlchemy ORM** to persist chat histories, users, and session details.
 
@@ -29,7 +29,7 @@ graph TD
 ## 2. Key Directory Structure
 
 ```text
-zylo-fast-api/
+Library-Assistant-chatbot/
 ├── app/                        # FastAPI Backend Code
 │   ├── auth/                   # Authentication Router & OAuth Flows
 │   │   ├── google.py           # Google Sign-in Login + Callback
@@ -70,7 +70,7 @@ zylo-fast-api/
     *   The backend exchanges the auth `code` for Google credentials.
     *   It calls Google's tokeninfo endpoint to verify user identity (name, email, unique ID).
     *   It checks the PostgreSQL database. If it's a new email, it registers a new passwordless user (where `hashed_password` is left as `None`).
-6.  **Zylo JWT Issuance**: The backend signs a custom JWT access token representing the user's local ID and redirects the browser back to: `/chat?token=YOUR_JWT&username=USERNAME`.
+6.  **JWT Issuance**: The backend signs a custom JWT access token representing the user's local ID and redirects the browser back to: `/chat?token=YOUR_JWT&username=USERNAME`.
 7.  **Client-Side Guard**: The React router `PrivateRoute` checks for the token in the URL query string, mounts the `ChatPage`, extracts the token, saves it to the browser's `localStorage`, and runs `window.location.replace('/chat')` to clean the URL.
 
 ---
@@ -101,9 +101,7 @@ sequenceDiagram
             LLM-->>Server: Yield text chunk
             Server-->>User: Forward text chunk (real-time print)
         end
-        Note over Server: 5. Calculate cost & token metrics
-        Server-->>User: 6. Send [USAGE:{"cost": Z, ...}] JSON metadata
-        Note over Server: 7. Save bot reply to database
+        Note over Server: 5. Save bot reply to database
         Server->>DB: INSERT INTO chat_messages
     end
 ```
@@ -117,13 +115,12 @@ sequenceDiagram
     *   The backend calls the main tutor model (`llama-3.3-70b-versatile`) with `stream=True`.
     *   This API call is guarded by an async retry-with-backoff loop (`call_with_retry`). If the API experiences a rate limit (429) or timeout, it retries with exponential backoff and jitter.
 7.  **Streaming to UI**: As chunks arrive from Groq, they are forwarded straight over the WebSocket. The React component appends them to the last message bubble in state, producing the typing effect.
-8.  **Logging Costs**: At the end of the stream, the backend estimates prompt/completion tokens based on characters, calculates the cost, and sends a special payload: `[USAGE:{"prompt_tokens": A, "completion_tokens": B, "cost": C}]`.
-9.  **Database Commit (Bot)**: The final bot response is saved to the database. The client intercepts the `[USAGE:` string, saves the data to the React message state, and shows the **Show Usage & Cost** button inside the message bubble.
+8.  **Database Commit (Bot)**: The final bot response is saved to the database.
 
 ---
 
 ## 4. Key Configurations & Styling (Theme Caching)
 
-*   **Colors**: Custom values are defined in [index.css](file:///d:/zylo/New%20folder/frontend-src/src/index.css) under variables like `--canvas`, `--text-1`, and `--border`. 
-*   **Tailwind Override**: Configured in [tailwind.config.js](file:///d:/zylo/New%20folder/frontend-src/tailwind.config.js) to redefine `indigo` and `violet` maps to Sky Blue (`#3498DB`) and Sunshine Yellow (`#F1C40F`).
-*   **Theme Caching**: Handled inside [ThemeContext.jsx](file:///d:/zylo/New%20folder/frontend-src/src/contexts/ThemeContext.jsx) using `localStorage`. When the user switches themes, it updates `data-theme` on the `html` root node, instantly swapping the active CSS color tokens.
+*   **Colors**: Custom values are defined in [index.css](frontend-src/src/index.css) under variables like `--canvas`, `--text-1`, and `--border`. 
+*   **Tailwind Override**: Configured in [tailwind.config.js](frontend-src/tailwind.config.js) to redefine `indigo` and `violet` maps to Sky Blue (`#3498DB`) and Sunshine Yellow (`#F1C40F`).
+*   **Theme Caching**: Handled inside [ThemeContext.jsx](frontend-src/src/contexts/ThemeContext.jsx) using `localStorage`. When the user switches themes, it updates `data-theme` on the `html` root node, instantly swapping the active CSS color tokens.

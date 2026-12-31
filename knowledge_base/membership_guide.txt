@@ -1,8 +1,8 @@
-# Zylo Library — Membership Guide
+# Kitabdar — Membership Guide
 
 ## How to Register
 
-New members can register directly on the Zylo platform:
+New members can register directly on the Kitabdar platform:
 1. Go to the login page at mychatbot.codes/login
 2. Click "Sign Up" to open the registration form
 3. Enter your desired username (minimum 3 characters, maximum 50 characters)
@@ -22,10 +22,15 @@ Alternatively, you can sign in with your Google account using the "Continue with
 - Chat with the AI Library Assistant
 - Personal Dashboard with loan history
 
+### Other Categories
+- The library can set up categories such as Student or Faculty, each with its own number of books, loan period, renewals and late fee
+- A librarian assigns your category at the desk
+
 ### Administrator
 - All Standard Member privileges
 - Access to the Admin Panel
 - Manage the full book catalog (add, edit inventory)
+- Issue and return books, manage members and fines at the Librarian Desk
 - View all active loans across all users
 - Manage user accounts and assign/revoke admin roles
 - Upload documents to the AI knowledge base
@@ -46,8 +51,8 @@ If you signed up with a username/password, you can still use "Continue with Goog
 
 ## Student Membership
 
-Students at affiliated institutions receive the same Standard membership benefits. If your institution has a partnership with Zylo Library, contact an administrator to have your account verified and upgraded.
+Students at affiliated institutions receive the same Standard membership benefits. If your institution has a partnership with Kitabdar, contact an administrator to have your account verified and upgraded.
 
 ## Library Card (Digital)
 
-Every registered user receives a digital library card, which is their user account in the Zylo system. There is no physical card required.
+Every registered user receives a digital library card, which is their user account in the Kitabdar system. Your member number is shown on your Dashboard. The desk can also print a card with a barcode if you want one.

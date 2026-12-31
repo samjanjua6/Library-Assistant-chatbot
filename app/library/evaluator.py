@@ -55,7 +55,7 @@ Rules:
         client = _client()
         response = await asyncio.wait_for(
             client.chat.completions.create(
-                model="gemma-4-31b",
+                **settings.ai_model_args,
                 messages=[
                     {"role": "system", "content": "You are a JSON-only RAG evaluation assistant. Output only valid JSON."},
                     {"role": "user", "content": prompt}

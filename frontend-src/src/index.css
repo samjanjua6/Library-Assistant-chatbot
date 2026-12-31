@@ -2,73 +2,55 @@
 @tailwind components;
 @tailwind utilities;
 
-/* ─── Theme token definitions ──────────────────────────────────────────────── */
-
-/* Light (default) now forces the premium dark glassmorphism look to match the Landing Page */
 :root {
-  --canvas:       #020617; /* slate-950 */
-  --mesh-a:       transparent;
-  --mesh-b:       transparent;
-  --mesh-c:       transparent;
-
-  --glass-bg:     rgba(255, 255, 255, 0.05);
-  --glass-hi:     rgba(255, 255, 255, 0.1);
-  --glass-input:  rgba(255, 255, 255, 0.03);
-
-  --border:       rgba(255, 255, 255, 0.2);
-  --border-s:     rgba(255, 255, 255, 0.1);
-
-  --text-1:       #FFFFFF;
-  --text-2:       rgba(255, 255, 255, 0.7);
-  --text-3:       rgba(255, 255, 255, 0.4);
-
-  --shadow:       inset 0 1px 1px rgba(255,255,255,0.4), 0 8px 32px rgba(0,0,0,0.5);
-
-  --pill-active:  rgba(255, 255, 255, 0.1);
+  color-scheme: light;
+  --page: #f4f6f5;
+  --card: #ffffff;
+  --soft: #ecf0ee;
+  --line: #d8dfdb;
+  --ink: #17221d;
+  --muted: #55635c;
+  --brand: #0c6b4e;
+  --brand-dark: #084f39;
+  --brand-soft: #e1f0e9;
+  --on-brand: #ffffff;
+  --gold: #e5a93c;
+  --warn: #855000;
+  --warn-soft: #fdf0d9;
+  --bad: #b42318;
+  --bad-soft: #fdebe9;
 }
 
-/* Dark (alternative) uses the same premium look */
 [data-theme="dark"] {
-  --canvas:       #020617;
-  --mesh-a:       transparent;
-  --mesh-b:       transparent;
-  --mesh-c:       transparent;
-
-  --glass-bg:     rgba(255, 255, 255, 0.05);
-  --glass-hi:     rgba(255, 255, 255, 0.1);
-  --glass-input:  rgba(255, 255, 255, 0.03);
-
-  --border:       rgba(255, 255, 255, 0.2);
-  --border-s:     rgba(255, 255, 255, 0.1);
-
-  --text-1:       #FFFFFF;
-  --text-2:       rgba(255, 255, 255, 0.7);
-  --text-3:       rgba(255, 255, 255, 0.4);
-
-  --shadow:       inset 0 1px 1px rgba(255,255,255,0.4), 0 8px 32px rgba(0,0,0,0.5);
-
-  --pill-active:  rgba(255, 255, 255, 0.1);
+  color-scheme: dark;
+  --page: #101513;
+  --card: #18201c;
+  --soft: #232d28;
+  --line: #33403a;
+  --ink: #e9efec;
+  --muted: #a5b4ad;
+  --brand: #4fc197;
+  --brand-dark: #74d3b0;
+  --brand-soft: #17362b;
+  --on-brand: #06281c;
+  --gold: #ffd27a;
+  --warn: #f0b45b;
+  --warn-soft: #38290f;
+  --bad: #ff958b;
+  --bad-soft: #40201d;
 }
-
-/* ─── Base ──────────────────────────────────────────────────────────────────── */
 
 @layer base {
-  html {
-    transition: background-color 0.4s ease;
-  }
-
-  body {
-    background-color: transparent; /* Rely on layout wrappers for bg color */
-    color: var(--text-1);
-    min-height: 100svh;
-  }
-
-  * { transition: border-color 0.3s ease, background-color 0.3s ease, color 0.2s ease, box-shadow 0.3s ease; }
-  [data-framer-component-type] { transition: none; }
+  body { @apply bg-page text-ink font-sans antialiased; }
+  h1, h2, h3 { text-wrap: balance; }
+  /* Nastaliq slopes down along each word, so its lines need about twice the height of English ones */
+  html[lang="ur"] body * { line-height: 2.1 !important; }
+  bdi:dir(rtl), [dir="auto"]:dir(rtl) { line-height: 2.1; }
+  :focus-visible { outline: 2px solid var(--brand); outline-offset: 2px; }
+  ::placeholder { color: var(--muted); opacity: .8; }
+  dialog::backdrop { background: rgb(0 0 0 / .5); }
 }
 
-/* ─── Scrollbar ─────────────────────────────────────────────────────────────── */
-
-::-webkit-scrollbar { width: 4px; }
-::-webkit-scrollbar-track { background: transparent; }
-::-webkit-scrollbar-thumb { background: var(--border); border-radius: 4px; }
+@media (prefers-reduced-motion: reduce) {
+  * { animation-duration: .01ms !important; transition-duration: .01ms !important; }
+}

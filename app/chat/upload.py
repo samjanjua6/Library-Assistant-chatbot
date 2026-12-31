@@ -1,7 +1,7 @@
 """
 app/chat/upload.py
 ──────────────────
-Helpers for validating and saving user-uploaded chat-session documents.
+Validating, saving, indexing and deleting user-uploaded chat-session documents.
 
 MIME sniffing strategy
 ──────────────────────
@@ -15,7 +15,12 @@ from __future__ import annotations
 
 import re
 import logging
+import shutil
 from pathlib import Path
+
+from ..core.database import SessionLocal
+from ..library import rag
+from .model import SessionDocument
 
 logger = logging.getLogger(__name__)
 
@@ -98,7 +103,7 @@ def validate_upload(
     ext = Path(filename).suffix.lower()
     if ext not in ALLOWED_EXTENSIONS:
         allowed = ", ".join(sorted(ALLOWED_EXTENSIONS))
-        return False, f"File type '{ext}' is not allowed. Allowed: {allowed}", ""
+        return False, f"This kind of file cannot be read. Choose one of these: {allowed}", ""
 
     # 3. MIME sniff (best-effort)
     detected_mime = _sniff_mime(data[:2048])
@@ -107,7 +112,7 @@ def validate_upload(
         if not mime_ok:
             return (
                 False,
-                f"File content does not match an allowed type (detected: {detected_mime}).",
+                "What is inside this file does not match its name. Please choose another file.",
                 "",
             )
 
@@ -115,20 +120,69 @@ def validate_upload(
     return True, "", safe_name
 
 
-def save_upload(
-    data: bytes,
-    safe_filename: str,
-    user_id: int,
-    session_id: int,
-    base_dir: Path,
-) -> Path:
+def _folder(user_id: int, session_id: int) -> Path:
+    return rag.SESSION_UPLOADS_DIR / f"user_{user_id}" / f"session_{session_id}"
+
+
+def save_upload(data: bytes, stored_filename: str, user_id: int, session_id: int) -> None:
+    folder = _folder(user_id, session_id)
+    folder.mkdir(parents=True, exist_ok=True)
+    (folder / stored_filename).write_bytes(data)
+
+
+def index_upload(document_id: int, filename: str) -> None:
     """
-    Save *data* to ``base_dir / user_{user_id} / session_{session_id} / safe_filename``.
-    Creates parent directories as needed.
-    Returns the full path to the saved file.
+    Make an uploaded file searchable, then delete the file. Runs after the upload's response.
+
+    This has to happen in the web process and not in the ARQ worker: ChromaDB's files cannot be
+    shared, and the web process gets errors for everything another process adds to them.
     """
-    dest_dir = base_dir / f"user_{user_id}" / f"session_{session_id}"
-    dest_dir.mkdir(parents=True, exist_ok=True)
-    dest = dest_dir / safe_filename
-    dest.write_bytes(data)
-    return dest
+    with SessionLocal() as db:
+        doc = db.get(SessionDocument, document_id)
+        if not doc:
+            return
+        session_id, user_id = doc.session_id, doc.user_id
+        path = _folder(user_id, session_id) / doc.stored_filename
+        doc.status = "processing"
+        db.commit()
+
+    result = {}
+    try:
+        chunk_count = rag.ingest_session_document(document_id, session_id, user_id, filename, path)
+        result = {"status": "ready", "chunk_count": chunk_count}
+    except rag.NoTextError as exc:
+        result = {"status": "failed", "error_message": str(exc)}
+    except Exception:
+        logger.exception(f"[Upload] Could not index document {document_id}")
+        result = {"status": "failed", "error_message": "This file could not be read. Please try another one."}
+    finally:
+        path.unlink(missing_ok=True)
+
+    with SessionLocal() as db:
+        updated = db.query(SessionDocument).filter(SessionDocument.id == document_id).update(result)
+        db.commit()
+    if not updated:  # deleted while it was being indexed
+        rag.delete_session_document_chunks(document_id, session_id)
+
+
+def delete_upload(doc: SessionDocument) -> None:
+    """Delete an uploaded file and its indexed text."""
+    rag.delete_session_document_chunks(doc.id, doc.session_id)
+    (_folder(doc.user_id, doc.session_id) / doc.stored_filename).unlink(missing_ok=True)
+
+
+def delete_chat_uploads(user_id: int, session_id: int) -> None:
+    """Delete all files that were uploaded into a chat and their indexed text."""
+    rag.delete_session_chunks(session_id)
+    folder = _folder(user_id, session_id)
+    if folder.exists():
+        shutil.rmtree(folder)
+
+
+def fail_interrupted_uploads() -> None:
+    """At startup: nothing is indexing these files any more, so stop showing them as in progress."""
+    with SessionLocal() as db:
+        db.query(SessionDocument).filter(SessionDocument.status.in_(["pending", "processing"])).update(
+            {"status": "failed", "error_message": "Reading this file was interrupted. Please upload it again."}
+        )
+        db.commit()

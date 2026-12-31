@@ -1,8 +1,9 @@
-# Zylo Library — Complete Borrowing Policies & Procedures
+# Kitabdar — Complete Borrowing Policies & Procedures
 
 ## Borrowing Limits
 
 - Standard members may have a maximum of 3 active loans at any given time.
+- Other member categories can have their own number of books, loan period, renewals and late fee. Ask the assistant "What are my borrowing limits?" to see yours.
 - A book is considered "active" from the moment it is borrowed until it is returned.
 - To borrow a 4th book, at least one currently borrowed book must be returned first.
 
@@ -12,6 +13,17 @@
 - Do not write, underline, or mark any library book or tables. Books are carefully examined upon return, and the borrower will be held responsible for any damage.
 - After reading, please leave books on the table. Do not attempt to re-shelve the books yourself.
 - Members are expected to return books on time and in good condition, or promptly pay fines after the due date.
+
+## Borrowing Books
+
+- Books are issued only by a librarian, at the library desk.
+- Bring the book and your member card, or your member number, to the desk. The librarian scans both and tells you the due date.
+- The assistant can tell you if a book is available, if you are allowed to borrow it, and what your member number is. It cannot issue books.
+
+## Returning Books
+
+- Bring the book to the library desk. A librarian scans its label, and only then does it leave your account.
+- Books cannot be returned through the assistant or the Dashboard.
 
 ## Loan Duration
 
@@ -23,20 +35,29 @@
 - Each loan may be renewed once, extending the due date by an additional 14 days.
 - Renewals must be requested before the original due date.
 - Books that are already overdue cannot be renewed.
-- To renew, ask the assistant: "Renew my loan for [book title]."
+- A book cannot be renewed while another member is waiting for it.
+- To renew, ask the assistant: "Renew my loan for [book title]." You can also renew from your Dashboard.
 
 ## Late Fees
 
-- A late fee of $0.50 per day is charged for each day a book is overdue.
+- A late fee of Rs 10 per day is charged for each day a book is overdue.
 - Late fees begin accumulating the day after the due date.
-- Fees are tracked on the user's account and must be settled before new books can be borrowed.
+- Fees are tracked on the user's account and must be paid at the library desk before new books can be borrowed.
+- Overdue books must be returned before another book can be borrowed.
 - The maximum late fee for a single book is capped at the book's replacement cost.
+
+## Reminder Emails
+
+- We email you 2 days before a book is due, so you can return or renew it in time.
+- If a book is overdue, we email you the day after the due date and then once a week, up to 5 times.
+- We email you when a book you reserved is ready to collect.
+- Emails go to the address of your account. Late fees still apply if an email does not reach you, so please check your due dates on your Dashboard.
 
 ## Lost Books
 
-- A book is considered "Lost" if it has not been returned within 30 days of its due date.
+- Tell the library desk if you lose a book. A book may also be marked as "Lost" if it has not been returned within 30 days of its due date.
 - The user's account will be charged the full replacement cost of the lost book.
-- An additional administrative processing fee of $10.00 will be applied for each lost book.
+- An additional administrative processing fee of Rs 500 will be applied for each lost book.
 - Lost book charges must be cleared before the account can be used again.
 
 ## Damaged Books
@@ -44,13 +65,14 @@
 - Books must be returned in the same condition as they were borrowed.
 - Damage includes: water damage, torn pages, broken spines, writing/highlighting, missing covers.
 - Damage assessment is made by library staff upon return.
-- Minor damage: discretionary repair fee up to $5.00.
-- Severe damage or complete destruction: full replacement cost plus $10.00 processing fee.
+- Minor damage: discretionary repair fee up to Rs 250.
+- Severe damage or complete destruction: full replacement cost plus Rs 500 processing fee.
 
 ## Reserved Books
 
-- If a book you want is currently unavailable (all copies are borrowed), you may ask the assistant to notify you when a copy becomes available.
+- If a book you want is currently unavailable (all copies are borrowed), you may ask the assistant to reserve it. We email you when a copy is ready to collect.
 - Reservations are fulfilled in the order they were placed.
+- A reserved copy is kept for you for 7 days. If you do not borrow it in that time, it passes to the next person waiting.
 
 ## Inter-Library Requests
 
@@ -60,7 +82,7 @@
 ## Account Suspension
 
 Accounts may be suspended in the following cases:
-- Outstanding late fees exceeding $20.00.
+- Outstanding late fees exceeding Rs 1,000.
 - Two or more lost book charges.
 - Violation of the library's community conduct standards.
 
@@ -69,5 +91,6 @@ Suspended accounts lose borrowing privileges until the outstanding balance is cl
 ## Privacy Policy
 
 - Member borrowing history is private and is only accessible to the member and administrators.
+- A member photo is optional. Only administrators can see it, and it is printed on the member card.
 - Data is stored securely and never shared with third parties.
 - All passwords are stored as cryptographic hashes (bcrypt) and are never recoverable.

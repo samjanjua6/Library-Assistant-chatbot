@@ -38,3 +38,6 @@ node_modules/
 
 # Vector DB
 chroma_db/
+
+# Uploads, search index and signing key
+/data/

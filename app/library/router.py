@@ -2,76 +2,107 @@ from __future__ import annotations
 from typing import List, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, status, Query, UploadFile, File, Form
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
-from sqlalchemy import or_
+import logging
 import shutil
 from pathlib import Path
-import subprocess
 
+from ..core.config import settings
 from ..core.database import get_db
 from ..core.deps import get_current_user, get_current_admin_user
 from ..users.model import User
-from .model import Book, Loan
-from .service import return_book, ReturnBookArgs
+from .model import Book, Hold, Loan
+from . import circulation
+from .desk import BookDetails, book_info, copy_info
+from .service import best_first, closest_books, loan_info, matching_books, member_account
 from .rag import (
-    add_document_to_kb, delete_document, list_documents,
-    clear_knowledge_base, extract_text, KNOWLEDGE_BASE_DIR, PERSISTENT_KB_DIR, SUPPORTED_EXTENSIONS,
+    add_document_to_kb, delete_all_documents, delete_document, list_documents,
+    extract_text, PERSISTENT_KB_DIR, SUPPORTED_EXTENSIONS,
     ingest_documents
 )
 
 class ReingestPayload(BaseModel):
-    chunk_size: int
-    chunk_overlap: int
+    chunk_size: int = 1000
+    chunk_overlap: int = 200
 
+logger = logging.getLogger(__name__)
 router = APIRouter(tags=["Library"])
 
 # --- Pydantic Schemas for Requests/Responses ---
 
-class BookCreate(BaseModel):
-    title: str
-    author: str
-    genre: Optional[str] = None
-    total_copies: int = 1
-
-class BookUpdate(BaseModel):
-    total_copies: int
-    available_copies: int
+class BookCreate(BookDetails):
+    total_copies: int = Field(default=1, ge=0, le=500)
+    first_accession_no: Optional[int] = Field(default=None, ge=1, le=2_000_000_000)
 
 
 # --- User Endpoints ---
 
-@router.get("/api/library/loans")
-def get_my_loans(db: Session = Depends(get_db), user: User = Depends(get_current_user)):
-    """Fetch all active loans for the current user."""
-    loans = db.query(Loan).filter(
-        Loan.user_id == user.id,
-        Loan.status == "borrowed"
-    ).all()
-    
-    results = []
-    for loan in loans:
-        results.append({
-            "id": loan.id,
-            "book_id": loan.book_id,
-            "title": loan.book.title,
-            "author": loan.book.author,
-            "borrowed_at": loan.borrowed_at.isoformat(),
-            "due_date": loan.due_date.isoformat(),
-            "status": loan.status
-        })
-    return results
+@router.get("/api/library/site")
+def get_site():
+    """What the pages need to know before anyone has signed in."""
+    return {"library": settings.LIBRARY_NAME, "google_sign_in": bool(settings.GOOGLE_CLIENT_ID)}
 
 
-@router.post("/api/library/loans/{book_id}/return")
-def api_return_book(book_id: int, user: User = Depends(get_current_user)):
-    """Return a book by its book ID using the existing service function."""
-    import json
-    result_json = return_book(ReturnBookArgs(user_id=user.id, book_id=book_id))
-    result = json.loads(result_json)
-    if result.get("status") != "success":
-        raise HTTPException(status_code=400, detail=result.get("reason") or result.get("message"))
-    return {"success": True}
+@router.get("/api/library/books")
+def find_books(
+    q: str = Query("", max_length=200), skip: int = Query(0, ge=0), limit: int = Query(20, ge=1, le=100),
+    db: Session = Depends(get_db), user: User = Depends(get_current_user),
+):
+    """Search the catalogue, and tell members which of the books they have or are waiting for."""
+    q = q.strip()
+    query = matching_books(db, q) if q else db.query(Book)
+    total, closest = query.count(), False
+    if q and not total:
+        query, closest = closest_books(db, q), True
+        total = query.count()
+    query = best_first(query, q) if q else query.order_by(Book.title, Book.id)
+    mine = {book_id: status for book_id, status in db.query(Hold.book_id, Hold.status).filter(
+        Hold.user_id == user.id, Hold.status.in_(["active", "ready"]))}
+    mine.update({book_id: status for book_id, status in db.query(Loan.book_id, Loan.status).filter(
+        Loan.user_id == user.id, Loan.status == "borrowed")})
+    fields = ("id", "title", "author", "alt_title", "alt_author", "genre", "call_number", "year", "language", "total_copies", "available_copies")
+    return {"total": total, "closest": closest, "books": [
+        {**{field: getattr(book, field) for field in fields}, "mine": mine.get(book.id)}
+        for book in query.offset(skip).limit(limit)
+    ]}
+
+
+@router.post("/api/library/books/{book_id}/reserve")
+def reserve_book(book_id: int, db: Session = Depends(get_db), user: User = Depends(get_current_user)):
+    """Join the queue for a book that is not available."""
+    hold = circulation.place_hold(db, user, book_id)
+    db.commit()
+    news = "We will email you" if settings.reminders_on else "It will show on your My books page"
+    return {"message": f"You reserved '{hold.book.title}'. {news} when a copy is ready to collect."}
+
+
+@router.get("/api/library/account")
+def get_my_library_account(db: Session = Depends(get_db), user: User = Depends(get_current_user)):
+    """The member's loans, holds, fines and borrowing limits."""
+    return member_account(db, user)
+
+
+@router.post("/api/library/loans/{loan_id}/renew")
+def renew_my_loan(loan_id: int, db: Session = Depends(get_db), user: User = Depends(get_current_user)):
+    """Extend one of the member's own loans. Returning a book is done at the desk."""
+    loan = db.query(Loan).filter(Loan.id == loan_id, Loan.user_id == user.id).first()
+    if not loan:
+        raise HTTPException(status_code=404, detail="Loan not found.")
+    circulation.renew(db, loan)
+    db.commit()
+    return member_account(db, user)
+
+
+@router.post("/api/library/holds/{hold_id}/cancel")
+def cancel_my_hold(hold_id: int, db: Session = Depends(get_db), user: User = Depends(get_current_user)):
+    """Cancel one of the member's own holds."""
+    hold = db.query(Hold).filter(Hold.id == hold_id, Hold.user_id == user.id).first()
+    if not hold:
+        raise HTTPException(status_code=404, detail="Hold not found.")
+    circulation.cancel_hold(db, hold)
+    db.commit()
+    return member_account(db, user)
 
 
 # --- Admin Endpoints ---
@@ -85,52 +116,30 @@ def admin_get_books(
     admin: User = Depends(get_current_admin_user)
 ):
     """Get all books with pagination and search."""
+    circulation.release_expired_holds(db)
     query = db.query(Book)
     if search:
-        query = query.filter(
-            or_(
-                Book.title.ilike(f"%{search}%"),
-                Book.author.ilike(f"%{search}%")
-            )
-        )
+        query = matching_books(db, search)
     
     total = query.count()
     books = query.order_by(Book.id.desc()).offset(skip).limit(limit).all()
     
     return {
-        "books": books,
+        "books": [book_info(book) for book in books],
         "total": total
     }
 
 
 @router.post("/api/library/admin/books")
 def admin_add_book(book_in: BookCreate, db: Session = Depends(get_db), admin: User = Depends(get_current_admin_user)):
-    """Add a new book."""
-    book = Book(
-        title=book_in.title,
-        author=book_in.author,
-        genre=book_in.genre,
-        total_copies=book_in.total_copies,
-        available_copies=book_in.total_copies
-    )
+    """Add a new book with numbered copies."""
+    book = Book(**book_in.model_dump(include=set(BookDetails.model_fields)), total_copies=0, available_copies=0)
     db.add(book)
+    db.flush()
+    if book_in.total_copies:
+        circulation.add_copies(db, book, book_in.total_copies, book_in.first_accession_no)
     db.commit()
-    db.refresh(book)
-    return book
-
-
-@router.put("/api/library/admin/books/{book_id}")
-def admin_update_book(book_id: int, book_in: BookUpdate, db: Session = Depends(get_db), admin: User = Depends(get_current_admin_user)):
-    """Update inventory counts for a book."""
-    book = db.query(Book).filter(Book.id == book_id).first()
-    if not book:
-        raise HTTPException(status_code=404, detail="Book not found")
-    
-    book.total_copies = book_in.total_copies
-    book.available_copies = book_in.available_copies
-    db.commit()
-    db.refresh(book)
-    return book
+    return {**book_info(book), "copies": [copy_info(copy) for copy in book.copies]}
 
 
 @router.get("/api/library/admin/loans")
@@ -138,50 +147,25 @@ def admin_get_all_loans(db: Session = Depends(get_db), admin: User = Depends(get
     """Get all active loans across all users."""
     loans = db.query(Loan).filter(Loan.status == "borrowed").order_by(Loan.due_date.asc()).all()
     
-    results = []
-    for loan in loans:
-        results.append({
-            "id": loan.id,
-            "book_id": loan.book_id,
-            "title": loan.book.title,
-            "user_id": loan.user_id,
-            "username": loan.user.username,
-            "borrowed_at": loan.borrowed_at.isoformat(),
-            "due_date": loan.due_date.isoformat(),
-            "status": loan.status
-        })
-    return results
+    return [
+        {**loan_info(db, loan), "user_id": loan.user_id, "username": loan.user.username}
+        for loan in loans
+    ]
 
 
 # ── Knowledge Base Endpoints ──────────────────────────────────────────────────
 
-def sync_git_knowledge_base(action: str, filename: str):
-    """
-    Automatically commits and pushes a knowledge base file to GitHub.
-    action: 'add' or 'rm'
-    """
-    try:
-        # Run git commands synchronously
-        cwd = str(Path(__file__).resolve().parent.parent.parent)
-        filepath = f"knowledge_base/{filename}"
-        
-        if action == 'add':
-            subprocess.run(["git", "add", filepath], cwd=cwd, check=True, capture_output=True)
-            msg = f"Auto-add {filename} to knowledge base"
-        else:
-            subprocess.run(["git", "rm", filepath], cwd=cwd, check=True, capture_output=True)
-            msg = f"Auto-remove {filename} from knowledge base"
-            
-        subprocess.run(["git", "commit", "-m", msg], cwd=cwd, check=True, capture_output=True)
-        subprocess.run(["git", "push", "origin", "main"], cwd=cwd, check=True, capture_output=True)
-        return True, ""
-    except subprocess.CalledProcessError as e:
-        error_output = e.stderr.decode().strip() if e.stderr else str(e)
-        print(f"[Git Sync Error] {error_output}")
-        return False, error_output
-    except Exception as e:
-        print(f"[Git Sync Error] Unexpected error: {e}")
-        return False, str(e)
+def _check_kb_filename(filename: Optional[str]) -> str:
+    """Accept plain file names only, so a path like ../../x.txt cannot leave the upload folder."""
+    if not filename or filename != Path(filename).name or any(c in filename for c in "/\\:\0"):
+        raise HTTPException(status_code=400, detail="Invalid file name.")
+    return filename
+
+
+def _check_chunk_settings(chunk_size: int, chunk_overlap: int) -> None:
+    """Refuse settings that would make splitting a document never end."""
+    if chunk_size < 1 or not 0 <= chunk_overlap < chunk_size:
+        raise HTTPException(status_code=400, detail="Chunk overlap must be smaller than chunk size.")
 
 
 @router.get("/api/library/admin/knowledge-base")
@@ -201,7 +185,9 @@ async def admin_upload_kb(
     Upload any supported document to the knowledge base and ingest it into ChromaDB.
     Supported: .txt, .pdf, .md, .docx, .csv, .json, .xlsx
     """
-    ext = Path(file.filename).suffix.lower() if file.filename else ""
+    _check_kb_filename(file.filename)
+    _check_chunk_settings(chunk_size, chunk_overlap)
+    ext = Path(file.filename).suffix.lower()
     if ext not in SUPPORTED_EXTENSIONS:
         raise HTTPException(
             status_code=400,
@@ -214,15 +200,16 @@ async def admin_upload_kb(
         contents = await file.read()
         with open(dest, "wb") as f:
             f.write(contents)
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=f"Failed to save file: {e}")
+    except Exception:
+        logger.exception("Could not save %s", file.filename)
+        raise HTTPException(status_code=500, detail="The document could not be saved. Please try again.")
 
     # Extract text and ingest
     try:
         text = extract_text(dest)
         if not text.strip():
             dest.unlink(missing_ok=True)
-            raise HTTPException(status_code=422, detail="Could not extract any text from the uploaded file.")
+            raise HTTPException(status_code=422, detail="No text was found in this document.")
 
         add_document_to_kb(file.filename, text, chunk_size, chunk_overlap)
         
@@ -233,47 +220,51 @@ async def admin_upload_kb(
         }
     except HTTPException:
         raise
-    except Exception as e:
+    except Exception:
+        logger.exception("Could not index %s", file.filename)
         dest.unlink(missing_ok=True)
-        raise HTTPException(status_code=500, detail=str(e))
+        raise HTTPException(status_code=500, detail="The document could not be read. Please try another file.")
 
 
 @router.delete("/api/library/admin/knowledge-base/file/{filename}")
 def admin_delete_kb_file(filename: str, admin: User = Depends(get_current_admin_user)):
-    """Delete a document from both ChromaDB and the persistent file system."""
-    
-    # Try removing from either directory
-    dest_git = KNOWLEDGE_BASE_DIR / filename
-    dest_persist = PERSISTENT_KB_DIR / filename
-    
-    if dest_git.exists():
-        dest_git.unlink()
-        sync_git_knowledge_base("rm", filename) # Might fail in docker, but harmless
-    elif dest_persist.exists():
-        dest_persist.unlink()
-    else:
-        raise HTTPException(status_code=404, detail="File not found on disk.")
-        
+    """Delete a document so the assistant stops using it."""
+    _check_kb_filename(filename)
+
+    try:
+        deleted = delete_document(filename)
+    except Exception:
+        logger.exception("Could not delete %s", filename)
+        raise HTTPException(status_code=500, detail="The document could not be deleted. Please try again.")
+    if not deleted:
+        raise HTTPException(status_code=404, detail="Document not found.")
+
     return {"status": "success", "message": f"Deleted {filename} from knowledge base."}
 
 
 @router.delete("/api/library/admin/knowledge-base")
 def admin_clear_kb(admin: User = Depends(get_current_admin_user)):
-    """Clear all documents from the knowledge base ChromaDB collection."""
+    """Delete all public documents. Members' private uploads are kept."""
     try:
-        clear_knowledge_base()
+        delete_all_documents()
         return {"success": True, "message": "Knowledge base cleared."}
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=str(e))
+    except Exception:
+        logger.exception("Could not clear the knowledge base")
+        raise HTTPException(status_code=500, detail="The documents could not be deleted. Please try again.")
 
 
 @router.post("/api/library/admin/knowledge-base/reingest")
 def admin_reingest_kb(payload: ReingestPayload, admin: User = Depends(get_current_admin_user)):
-    """Clear and rebuild the entire knowledge base from source files using new chunk settings."""
+    """Index every public document again with new chunk settings. Private uploads are not touched."""
+    _check_chunk_settings(payload.chunk_size, payload.chunk_overlap)
     try:
-        clear_knowledge_base()
-        ingest_documents(chunk_size=payload.chunk_size, chunk_overlap=payload.chunk_overlap)
+        ingest_documents(
+            chunk_size=payload.chunk_size,
+            chunk_overlap=payload.chunk_overlap,
+            include_uploads=True,
+        )
         return {"success": True, "message": "Knowledge base rebuilt successfully."}
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=str(e))
+    except Exception:
+        logger.exception("Could not rebuild the knowledge base")
+        raise HTTPException(status_code=500, detail="The documents could not be read again. Please try once more.")
 

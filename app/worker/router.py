@@ -109,7 +109,7 @@ async def download_report(admin: User = Depends(get_current_admin_user)):
 
     # Send the email in the background of the same request
     try:
-        _send_email(pdf_bytes, stats["date"])
+        _send_email(pdf_bytes, stats)
     except Exception as exc:
         logger.error(f"[Report] Manual download email failed: {exc}")
 

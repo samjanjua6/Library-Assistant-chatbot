@@ -1,6 +1,7 @@
 import json
 import urllib.request
 from app.core.database import SessionLocal
+from app.library.circulation import upgrade_library
 from app.library.model import Book
 from app.users.model import User
 import random
@@ -60,6 +61,7 @@ def seed_1000_books():
     try:
         db.add_all(books_to_insert)
         db.commit()
+        upgrade_library(db)  # gives every copy its accession number
         print(f"Successfully inserted {len(books_to_insert)} unique books into the database! Your library is fully stocked!")
     except Exception as e:
         db.rollback()

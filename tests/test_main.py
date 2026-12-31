@@ -10,8 +10,10 @@ from fastapi.testclient import TestClient
 from jose import jwt
 
 from app.core.config import settings
-from app.core.database import Base, engine
+from app.core.database import Base, SessionLocal, engine
+from app.core.security import signing_key
 from app.main import app
+from app.users.model import User
 
 
 client = TestClient(app)
@@ -74,11 +76,11 @@ def test_signup_login_and_get_user_flow():
     assert "hashed_password" not in data["user"]
 
     # Validate the JWT is signed and contains the correct sub claim
-    payload = jwt.decode(token, settings.SECRET_KEY, algorithms=[settings.ALGORITHM])
+    payload = jwt.decode(token, signing_key(), algorithms=[settings.ALGORITHM])
     assert payload["sub"] == str(user["id"])
 
     # GET /users/{id}
-    res = client.get(f"/users/{user['id']}")
+    res = client.get(f"/users/{user['id']}", headers={"Authorization": f"Bearer {token}"})
     assert res.status_code == 200
     fetched = res.json()
     assert fetched["id"] == user["id"]
@@ -112,6 +114,27 @@ def test_login_rejects_wrong_password():
     assert res.status_code == 401
 
 
-def test_user_not_found():
-    res = client.get("/users/999")
-    assert res.status_code == 404
+def test_user_profile_requires_auth():
+    user_id = _signup().json()["id"]
+    assert client.get(f"/users/{user_id}").status_code == 401
+
+
+def test_members_cannot_see_other_members():
+    _signup()
+    other_id = _signup(username="bob", email="bob@example.com").json()["id"]
+    headers = {"Authorization": f"Bearer {_login().json()['access_token']}"}
+
+    assert client.get(f"/users/{other_id}", headers=headers).status_code == 403
+    assert client.get("/users/999", headers=headers).status_code == 403
+
+
+def test_admin_can_see_other_members():
+    admin_id = _signup().json()["id"]
+    other_id = _signup(username="bob", email="bob@example.com").json()["id"]
+    with SessionLocal() as db:
+        db.get(User, admin_id).is_admin = True
+        db.commit()
+    headers = {"Authorization": f"Bearer {_login().json()['access_token']}"}
+
+    assert client.get(f"/users/{other_id}", headers=headers).json()["username"] == "bob"
+    assert client.get("/users/999", headers=headers).status_code == 404

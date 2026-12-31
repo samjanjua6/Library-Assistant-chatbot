@@ -3,13 +3,24 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>Zylo</title>
-    <meta name="description" content="Zylo — AI-powered chat secured with JWT." />
+    <title>Kitabdar</title>
+    <!-- Before anything is drawn, so that dark pages do not flash light and Urdu pages do not jump -->
+    <script>
+      document.documentElement.dataset.theme = localStorage.getItem('zylo_theme') || 'light'
+      if (localStorage.getItem('zylo_language') === 'ur') {
+        document.documentElement.lang = 'ur'
+        document.documentElement.dir = 'rtl'
+      }
+    </script>
+    <meta name="description" content="Search the library, reserve books and see when yours are due." />
+    <link rel="icon" type="image/svg+xml" href="/assets/kitabdar-favicon-Dseai1ZH.svg" />
+    <link rel="apple-touch-icon" href="/assets/kitabdar-app-icon-CHxe0diK.png" />
+    <meta name="theme-color" content="#0c6b4e" />
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700&display=swap" rel="stylesheet" />
-    <script type="module" crossorigin src="/assets/index-B2krMCFB.js"></script>
-    <link rel="stylesheet" crossorigin href="/assets/index-BC3-gdVB.css">
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Noto+Nastaliq+Urdu:wght@400;500;600;700&display=swap" rel="stylesheet" />
+    <script type="module" crossorigin src="/assets/index-Co6XYZi1.js"></script>
+    <link rel="stylesheet" crossorigin href="/assets/index-Dr1k5boR.css">
   </head>
   <body>
     <div id="root"></div>

@@ -11,7 +11,7 @@ from arq import cron
 # pyrefly: ignore [missing-import]
 from arq.connections import RedisSettings
 
-from .tasks import generate_and_email_report, process_session_document
+from .tasks import email_loan_reminders, email_ready_books, generate_and_email_report
 from ..core.config import settings
 
 # Import all models to ensure SQLAlchemy mapper registry is fully initialized
@@ -45,7 +45,7 @@ class WorkerSettings:
     TESTING MODE  : fires every minute (minute=None means "every minute")
     PRODUCTION    : change the cron line below to hour=7, minute=0
     """
-    functions = [generate_and_email_report, process_session_document]
+    functions = [generate_and_email_report]
 
     # ── TESTING: fires every minute ──────────────────────────────────────────
     # cron_jobs = [
@@ -60,6 +60,9 @@ class WorkerSettings:
     # ── PRODUCTION (uncomment after testing): fires at 07:00 daily ───────────
     cron_jobs = [
         cron(generate_and_email_report, hour=7, minute=0),
+        # 09:00 in Pakistan. The later runs only send what the first one could not.
+        cron(email_loan_reminders, hour={4, 6, 8}, minute=0, timeout=3600),
+        cron(email_ready_books, minute=set(range(0, 60, 5)), timeout=3600),
     ]
 
     redis_settings = _redis_settings_from_url()

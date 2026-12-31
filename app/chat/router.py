@@ -1,21 +1,26 @@
 from __future__ import annotations
 
+import json
+import logging
+
 # pyrefly: ignore [missing-import]
-from fastapi import APIRouter, Depends, Query, WebSocket, WebSocketDisconnect, UploadFile, File, HTTPException
+from fastapi import APIRouter, BackgroundTasks, Depends, Query, WebSocket, WebSocketDisconnect, UploadFile, File, HTTPException
+from fastapi.concurrency import run_in_threadpool
 # pyrefly: ignore [missing-import]
 from sqlalchemy.orm import Session
 # pyrefly: ignore [missing-import]
 from sqlalchemy import select
 
-from ..core.database import get_db
+from ..core.config import DATA_DIR
+from ..core.database import SessionLocal, get_db
 from ..core.deps import get_current_user_ws, get_current_user
 from ..users.model import User
 from .model import ChatSession, ChatMessage, SessionDocument
-from .service import stream_reply, generate_chat_title
-from .upload import validate_upload, save_upload
-from ..library.rag import SESSION_UPLOADS_DIR
+from .service import TROUBLE, stream_reply, generate_chat_title
+from .upload import delete_chat_uploads, delete_upload, index_upload, save_upload, validate_upload
 
 
+logger = logging.getLogger(__name__)
 router = APIRouter(tags=["Chat"])
 
 
@@ -77,7 +82,10 @@ def delete_session(
     if not session:
         return {"success": False, "error": "Session not found or unauthorized"}
     
-    # Delete all messages associated with the session first to avoid foreign key constraint errors
+    # The files and their indexed text first: if that fails, the chat stays and can be deleted again
+    delete_chat_uploads(user.id, session.id)
+    # Delete everything associated with the session first to avoid foreign key constraint errors
+    db.query(SessionDocument).filter(SessionDocument.session_id == session.id).delete()
     db.query(ChatMessage).filter(ChatMessage.session_id == session.id).delete()
     db.delete(session)
     db.commit()
@@ -89,6 +97,7 @@ def delete_session(
 @router.post("/api/chat/sessions/{session_id}/upload")
 async def upload_session_document(
     session_id: int,
+    background: BackgroundTasks,
     file: UploadFile = File(...),
     db: Session = Depends(get_db),
     user: User = Depends(get_current_user),
@@ -97,8 +106,8 @@ async def upload_session_document(
     Upload a document into a chat session.
 
     Validates ownership, MIME type (via libmagic sniffing), and size (≤ 20 MB).
-    Saves the file to disk and enqueues an ARQ background job to extract, chunk,
-    and index it into ChromaDB with full session/user scoping.
+    Saves the file to disk, then extracts, chunks and indexes it into ChromaDB
+    after the response, with full session/user scoping.
 
     Returns the new ``document_id`` and ``status='pending'``.
     """
@@ -117,16 +126,6 @@ async def upload_session_document(
     if not ok:
         raise HTTPException(status_code=400, detail=err_msg)
 
-    # Save file to disk
-    file_path = save_upload(
-        data=data,
-        safe_filename=safe_filename,
-        user_id=user.id,
-        session_id=session_id,
-        base_dir=SESSION_UPLOADS_DIR,
-    )
-
-    # Create DB record
     doc = SessionDocument(
         session_id=session_id,
         user_id=user.id,
@@ -137,57 +136,13 @@ async def upload_session_document(
         status="pending",
     )
     db.add(doc)
+    db.flush()
+    # The number keeps two uploads with the same name apart
+    doc.stored_filename = f"{doc.id}_{safe_filename}"
+    save_upload(data, doc.stored_filename, user.id, session_id)
     db.commit()
-    db.refresh(doc)
 
-    # Enqueue ARQ background job
-    try:
-        from arq import create_pool  # pyrefly: ignore [missing-import]
-        # pyrefly: ignore [missing-import]
-        from arq.connections import RedisSettings
-        from ..core.config import settings as app_settings
-
-        url = app_settings.REDIS_URL.replace("redis://", "").replace("rediss://", "")
-        host_port, *db_parts = url.split("/")
-        db_num = int(db_parts[0]) if db_parts else 0
-        host, port = (host_port.split(":", 1) if ":" in host_port else (host_port, "6379"))
-
-        redis_pool = await create_pool(RedisSettings(host=host, port=int(port), database=db_num))
-        await redis_pool.enqueue_job(
-            "process_session_document",
-            document_id=doc.id,
-            file_path=str(file_path),
-            session_id=session_id,
-            user_id=user.id,
-            filename=safe_filename,
-        )
-        await redis_pool.close()
-    except Exception as e:
-        # If Redis is down, fall back to synchronous in-process ingestion
-        import logging
-        logging.getLogger(__name__).warning(
-            f"[Upload] Redis unavailable ({e}), processing synchronously."
-        )
-        try:
-            from ..library.rag import ingest_session_document
-            from datetime import datetime, timezone
-            chunk_count = ingest_session_document(
-                document_id=doc.id,
-                session_id=session_id,
-                user_id=user.id,
-                filename=safe_filename,
-                file_path=file_path,
-            )
-            doc.status = "ready"
-            doc.chunk_count = chunk_count
-            doc.updated_at = datetime.now(timezone.utc)
-            db.commit()
-        except Exception as ingest_err:
-            from datetime import datetime, timezone
-            doc.status = "failed"
-            doc.error_message = str(ingest_err)[:2000]
-            doc.updated_at = datetime.now(timezone.utc)
-            db.commit()
+    background.add_task(index_upload, doc.id, safe_filename)
 
     return {
         "document_id": doc.id,
@@ -276,10 +231,7 @@ def delete_session_document(
     if not doc:
         raise HTTPException(status_code=404, detail="Document not found.")
 
-    # Remove chunks from ChromaDB
-    from ..library.rag import delete_session_document_chunks
-    delete_session_document_chunks(doc_id, session_id)
-
+    delete_upload(doc)
     db.delete(doc)
     db.commit()
     return {"success": True, "message": f"Deleted document '{doc.original_filename}'."}
@@ -310,75 +262,114 @@ async def upload_session_image(
     # Read file bytes
     data = await file.read()
     
-    # Run OCR
+    # In a thread: it takes seconds, in which nobody else would get an answer
+    from ..library.ocr import extract_text_from_image
     try:
-        from ..library.ocr import extract_text_from_image
-        extracted_text = extract_text_from_image(data)
-        return {"success": True, "text": extracted_text}
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=f"OCR processing failed: {str(e)}")
+        return {"success": True, "text": await run_in_threadpool(extract_text_from_image, data)}
+    except Exception:
+        logger.exception("[OCR] Could not read an uploaded image")
+        raise HTTPException(status_code=500, detail="The text in this image could not be read.")
 
 
 # ── WebSocket Chat ─────────────────────────────────────────────────────────────
+
+# An open chat can sit idle for hours. The helpers below each use a database connection only for
+# a moment: holding one per chat would use up the pool and stop the whole site from answering.
+
+def _own_chat(db: Session, user_id: int, chat_id: int | None) -> ChatSession | None:
+    return db.scalar(select(ChatSession).where(ChatSession.id == chat_id, ChatSession.user_id == user_id))
+
+
+def _open_chat(token: str | None, chat_id: int | None) -> tuple[User, int | None, list[dict]] | None:
+    """The user, their chat if it exists and its history. None if the token is not valid."""
+    with SessionLocal() as db:
+        user = get_current_user_ws(token, db)
+        if user is None:
+            return None
+        if not _own_chat(db, user.id, chat_id):
+            return user, None, []
+        messages = db.scalars(
+            select(ChatMessage).where(ChatMessage.session_id == chat_id).order_by(ChatMessage.created_at.asc())
+        ).all()
+        return user, chat_id, [{"role": m.role, "text": m.content} for m in messages]
+
+
+def _document(user_id: int, chat_id: int | None, document_id: int | None = None) -> dict | None:
+    """One document of the chat, or the newest one that is ready to be used."""
+    query = select(SessionDocument).where(
+        SessionDocument.session_id == chat_id, SessionDocument.user_id == user_id
+    )
+    if document_id is None:
+        query = query.where(SessionDocument.status == "ready").order_by(SessionDocument.id.desc())
+    else:
+        query = query.where(SessionDocument.id == document_id)
+    with SessionLocal() as db:
+        doc = db.scalar(query.limit(1))
+        return doc and {
+            "document_id": doc.id, "filename": doc.original_filename, "status": doc.status,
+            "chunk_count": doc.chunk_count, "error_message": doc.error_message,
+        }
+
+
+def _chat_state(user: User, chat_id: int | None) -> tuple[bool, bool, bool]:
+    """Whether the user is still signed in, whether the chat exists, and whether it has a title."""
+    with SessionLocal() as db:
+        current = db.get(User, user.id)
+        chat = _own_chat(db, user.id, chat_id)
+        signed_in = current is not None and current.token_version == user.token_version
+        return signed_in, chat is not None, chat is not None and chat.title != "New Chat"
+
+
+def _save_question(user_id: int, chat_id: int | None, title: str | None, text: str) -> int:
+    """Store the user's message, in a new chat if there is none. Returns the chat's id."""
+    with SessionLocal() as db:
+        chat = _own_chat(db, user_id, chat_id)
+        if chat is None:
+            chat = ChatSession(user_id=user_id)
+            db.add(chat)
+        if title:
+            chat.title = title
+        db.flush()
+        db.add(ChatMessage(session_id=chat.id, role="user", content=text))
+        db.commit()
+        return chat.id
+
+
+def _save_reply(user_id: int, chat_id: int, text: str) -> None:
+    with SessionLocal() as db:
+        if _own_chat(db, user_id, chat_id):  # not deleted while the reply was being written
+            db.add(ChatMessage(session_id=chat_id, role="model", content=text))
+            db.commit()
+
 
 @router.websocket("/ws/chat")
 async def chat_socket(
     websocket: WebSocket,
     token: str | None = Query(default=None),
     session_id: int | None = Query(default=None),
-    db: Session = Depends(get_db),
 ):
-    """Authenticated WebSocket chat endpoint powered by Groq AI."""
-    user = get_current_user_ws(token, db)
-    if user is None:
+    """Authenticated WebSocket chat endpoint powered by the AI provider."""
+    opened = _open_chat(token, session_id)
+    # Accepted before it is refused: a browser only sees the reason of a connection that was open
+    await websocket.accept()
+    if opened is None:
         await websocket.close(code=1008)
         return
-
-    # Verify session ownership if provided
-    chat_session = None
-    if session_id:
-        chat_session = db.scalar(
-            select(ChatSession).where(ChatSession.id == session_id, ChatSession.user_id == user.id)
-        )
-    
-    # Load history from DB if session exists
-    history = []
-    if chat_session:
-        db_messages = db.scalars(
-            select(ChatMessage)
-            .where(ChatMessage.session_id == chat_session.id)
-            .order_by(ChatMessage.created_at.asc())
-        ).all()
-        history = [{"role": m.role, "text": m.content} for m in db_messages]
-
-    # Discover the active (ready) document for this session, if any
-    active_document: SessionDocument | None = None
-    if chat_session:
-        active_document = db.scalar(
-            select(SessionDocument).where(
-                SessionDocument.session_id == chat_session.id,
-                SessionDocument.user_id == user.id,
-                SessionDocument.status == "ready",
-            ).order_by(SessionDocument.created_at.desc())
-        )
-
-    await websocket.accept()
-
-    # Send welcome message only if it's a completely new chat with no history
-    if not history:
-        await websocket.send_text(
-            f"Hello **{user.username}**! I am your Library Book Assistant. 📚 I am excited to help you search our catalog, check availability, borrow, or return books. How can I help you today?"
-        )
-        await websocket.send_text("[DONE]")
-
-    # If a document is already ready, notify the frontend immediately
-    if active_document:
-        import json as _json
-        await websocket.send_text(
-            f"[DOC_READY:{_json.dumps({'document_id': active_document.id, 'filename': active_document.original_filename, 'chunk_count': active_document.chunk_count})}]"
-        )
+    user, chat_id, history = opened
 
     try:
+        # Send welcome message only if it's a completely new chat with no history
+        if not history:
+            await websocket.send_text(
+                f"Hello **{user.username}**! I can find books, check if they are available, and reserve or renew them for you. What are you looking for?"
+            )
+            await websocket.send_text("[DONE]")
+
+        # If a document is already ready, notify the frontend immediately
+        document = _document(user.id, chat_id)
+        if document:
+            await websocket.send_text(f"[DOC_READY:{json.dumps(document)}]")
+
         while True:
             user_message = await websocket.receive_text()
 
@@ -386,90 +377,52 @@ async def chat_socket(
                 continue
 
             # Handle document status refresh request from frontend
-            if user_message.startswith("[CHECK_DOC:") and chat_session:
-                import json as _json
-                try:
-                    doc_id = int(user_message.replace("[CHECK_DOC:", "").replace("]", ""))
-                    fresh_doc = db.scalar(
-                        select(SessionDocument).where(
-                            SessionDocument.id == doc_id,
-                            SessionDocument.session_id == chat_session.id,
-                            SessionDocument.user_id == user.id,
-                        )
-                    )
-                    db.refresh(fresh_doc) if fresh_doc else None
-                    if fresh_doc:
-                        await websocket.send_text(
-                            f"[DOC_STATUS:{_json.dumps({'document_id': fresh_doc.id, 'status': fresh_doc.status, 'filename': fresh_doc.original_filename, 'chunk_count': fresh_doc.chunk_count})}]"
-                        )
-                        if fresh_doc.status == "ready":
-                            active_document = fresh_doc
-                except Exception:
-                    pass
+            if user_message.startswith("[CHECK_DOC:"):
+                number = user_message.removeprefix("[CHECK_DOC:").removesuffix("]")
+                document = _document(user.id, chat_id, int(number)) if number.isdecimal() else None
+                if document:
+                    await websocket.send_text(f"[DOC_STATUS:{json.dumps(document)}]")
                 continue
 
-            # If no active session, create one dynamically upon first user prompt
-            if not chat_session:
-                title = await generate_chat_title(user_message)
-                chat_session = ChatSession(user_id=user.id, title=title)
-                db.add(chat_session)
-                db.commit()
-                db.refresh(chat_session)
-                # Inform the frontend to update its active session
-                await websocket.send_text(f"[SESSION_ID:{chat_session.id}]")
-            elif chat_session.title == "New Chat":
-                chat_session.title = await generate_chat_title(user_message)
-                db.commit()
-                db.refresh(chat_session)
-                # Send ID again to trigger a sidebar refresh on the frontend
-                await websocket.send_text(f"[SESSION_ID:{chat_session.id}]")
+            signed_in, chat_exists, has_title = _chat_state(user, chat_id)
+            if not signed_in:
+                await websocket.close(code=1008)
+                return
+            if not chat_exists:
+                history = []  # a new chat, or one that was deleted in the meantime
 
-            # Save user message
-            msg = ChatMessage(session_id=chat_session.id, role="user", content=user_message)
-            db.add(msg)
-            db.commit()
+            title = None if has_title else await generate_chat_title(user_message) or "New Chat"
+            chat_id = _save_question(user.id, chat_id, title, user_message)
+            if title:
+                # Tells the frontend which chat this is, and to refresh the sidebar
+                await websocket.send_text(f"[SESSION_ID:{chat_id}]")
 
-            retrieved_context = ""   # ← legacy param, kept for compat
-
-            # Refresh the active document from DB on every turn.
-            # This covers the sync-fallback path (Redis down) where active_document
-            # was never set via a [CHECK_DOC:] frame, and eliminates race conditions
-            # where the user sends a message immediately after the document becomes ready.
-            if chat_session and not active_document:
-                active_document = db.scalar(
-                    select(SessionDocument).where(
-                        SessionDocument.session_id == chat_session.id,
-                        SessionDocument.user_id == user.id,
-                        SessionDocument.status == "ready",
-                    ).order_by(SessionDocument.created_at.desc())
-                )
+            document = _document(user.id, chat_id)
 
             # Stream the reply token-by-token
             full_reply = ""
             try:
-                active_doc_id = active_document.id if active_document else None
                 async for token_chunk in stream_reply(
-                    history, user_message, user.id, retrieved_context,
-                    active_document_id=active_doc_id,
-                    active_session_id=chat_session.id if chat_session else None,
+                    history, user_message, user.id,
+                    active_document_id=document["document_id"] if document else None,
+                    active_session_id=chat_id,
                 ):
-                    if token_chunk.startswith("[USAGE:") or token_chunk.startswith("[STATUS:") or token_chunk.startswith("[METRICS:") or token_chunk.startswith("[CHUNKS:"):
-                        await websocket.send_text(token_chunk)
-                        continue
-                    full_reply += token_chunk
+                    if not token_chunk.startswith(("[USAGE:", "[STATUS:", "[METRICS:", "[CHUNKS:")):
+                        full_reply += token_chunk
                     await websocket.send_text(token_chunk)
+            except WebSocketDisconnect:
+                raise
             except Exception as e:
-                err_msg = f"\n\n[System Error: Failed to generate response. Details: {str(e)}]"
+                logger.exception("Could not answer a chat message: %s", e)
+                err_msg = f"\n\n{TROUBLE}"
                 full_reply += err_msg
                 await websocket.send_text(err_msg)
 
+            # Saved before [DONE], so that the reply is there if the page is reloaded right after it
+            _save_reply(user.id, chat_id, full_reply)
+
             # Signal to the client that streaming is complete
             await websocket.send_text("[DONE]")
-
-            # Save bot message
-            bot_msg = ChatMessage(session_id=chat_session.id, role="model", content=full_reply)
-            db.add(bot_msg)
-            db.commit()
 
             # Update conversation history
             history.append({"role": "user",  "text": user_message})
@@ -479,6 +432,6 @@ async def chat_socket(
         return
     except Exception as exc:
         import traceback
-        with open("/app/data/crash.log", "a") as f:
+        with open(DATA_DIR / "crash.log", "a", encoding="utf-8") as f:
             f.write(f"CRASH: {exc}\n{traceback.format_exc()}\n")
         raise
