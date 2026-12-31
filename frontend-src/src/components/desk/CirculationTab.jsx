@@ -1,4 +1,4 @@
-import { useRef, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { flushSync } from 'react-dom'
 import { Link } from 'react-router-dom'
 import { formatMoney, getJson } from '../../lib/api'
@@ -60,6 +60,15 @@ export default function CirculationTab({ desk, act, report, summary }) {
       throw error
     }
   }
+
+  // A card from the phone scanner starts with that member, even while another one is open
+  const takeCard = useRef(null)
+  useEffect(() => { takeCard.current = findMember })
+  useEffect(() => {
+    const listen = ({ detail }) => { detail.done = takeCard.current(detail.text) }
+    window.addEventListener('library-card', listen)
+    return () => window.removeEventListener('library-card', listen)
+  }, [])
 
   const actOnMember = async (path, body) => {
     const result = await act(path, body)

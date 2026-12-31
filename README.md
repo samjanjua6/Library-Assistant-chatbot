@@ -158,6 +158,17 @@ The Urdu texts of all pages are in `frontend-src/src/lib/urdu.js`. Downloaded re
 
 ---
 
+## 📱 An Android Phone as Barcode Scanner
+
+No scanner is needed. At the desk, click **Use phone as scanner** and point the phone's camera at the code. The page that opens installs [Binary Eye](https://github.com/markusfisch/BinaryEye) (free, MIT licence, version 1.76 or newer) and starts it. Every barcode then lands in the box with the cursor, like with a scanner on a cable. A library card always opens that member.
+
+- The phone waits until the desk has received a barcode, so none is lost when the connection drops.
+- On a computer without a public address, start the server with `--host 0.0.0.0`, allow it in the firewall for private networks, and use the same Wi-Fi for the phone.
+- A phone stays connected for 30 days. It can only send barcodes, not sign in.
+- The server has to run as a single process, as it does with the commands here.
+
+---
+
 ## 🐳 Docker Deployment
 
 ```bash

@@ -7,6 +7,12 @@
     <!-- Before anything is drawn, so that dark pages do not flash light and Urdu pages do not jump -->
     <script>
       document.documentElement.dataset.theme = localStorage.getItem('zylo_theme') || 'light'
+      // A phone that becomes a scanner takes over the language of the desk
+      const lang = location.pathname === '/scanner' && new URLSearchParams(location.search).get('lang')
+      if (lang) {
+        localStorage.setItem('zylo_language', lang)
+        history.replaceState(null, '', location.pathname + location.hash)
+      }
       if (localStorage.getItem('zylo_language') === 'ur') {
         document.documentElement.lang = 'ur'
         document.documentElement.dir = 'rtl'

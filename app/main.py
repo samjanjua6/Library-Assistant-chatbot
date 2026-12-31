@@ -21,6 +21,7 @@ from .library.circulation import LibraryError, upgrade_library
 from .library.desk import router as desk_router
 from .library.router import router as library_router
 from .library.rag import ingest_documents
+from .library.scanner import router as scanner_router
 from .worker.router import router as worker_router
 
 
@@ -46,6 +47,7 @@ app.include_router(chat_router)
 app.include_router(users_router)
 app.include_router(library_router)
 app.include_router(desk_router)
+app.include_router(scanner_router)
 app.include_router(worker_router)
 
 
@@ -122,6 +124,12 @@ def dashboard_page():
 @app.get("/desk", include_in_schema=False)
 def desk_page():
     """Librarian desk (React SPA)."""
+    return _spa()
+
+
+@app.get("/scanner", include_in_schema=False)
+def scanner_page():
+    """What a phone shows before it scans for the desk (React SPA)."""
     return _spa()
 
 

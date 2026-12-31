@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from 'react'
 import { Link, useSearchParams } from 'react-router-dom'
 import BooksTab from '../components/desk/BooksTab'
 import CirculationTab from '../components/desk/CirculationTab'
+import PhoneScanner from '../components/desk/PhoneScanner'
 import MembersTab from '../components/desk/MembersTab'
 import PrintingTab from '../components/desk/PrintingTab'
 import ReportsTab from '../components/desk/ReportsTab'
@@ -11,6 +12,7 @@ import { DESK as MENU } from '../components/Layout'
 import { News, Page } from '../components/ui'
 import { getJson, sendJson } from '../lib/api'
 import { t } from '../lib/language'
+import { usePhoneScanner } from '../lib/scanner'
 
 const DESK = '/api/library/desk'
 const TABS = {
@@ -24,6 +26,7 @@ export default function DeskPage() {
   const [news, setNews] = useState(null) // { message, notes } or { error }
   const tab = TABS[params.get('tab')] ? params.get('tab') : 'circulation'
   const Tab = TABS[tab]
+  const scanner = usePhoneScanner(setNews)
 
   const refresh = useCallback(() => {
     getJson(`${DESK}/summary`).then(setSummary).catch((e) => setNews({ error: e.message }))
@@ -54,7 +57,7 @@ export default function DeskPage() {
           </Link>
         ))}
       </nav>
-      <Page title={MENU.find((item) => item.tab === tab).label}>
+      <Page title={MENU.find((item) => item.tab === tab).label} actions={<PhoneScanner desk={DESK} scanner={scanner} report={setNews} />}>
         <News news={news} onClose={() => setNews(null)} />
         <Tab
           desk={DESK} act={act} report={setNews} refresh={refresh} summary={summary} currency={summary?.currency ?? 'Rs'}

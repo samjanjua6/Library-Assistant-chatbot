@@ -9,6 +9,7 @@ import ChatPage from './pages/ChatPage'
 import DashboardPage from './pages/DashboardPage'
 import DeskPage from './pages/DeskPage'
 import LandingPage from './pages/LandingPage'
+import ScannerPage from './pages/ScannerPage'
 
 function Waiting() {
   const { error, signOut } = useSession()
@@ -52,6 +53,7 @@ export default function App() {
       <Routes>
         <Route path="/" element={<Home />} />
         <Route path="/login" element={<AuthPage />} />
+        <Route path="/scanner" element={<ScannerPage />} />
         <Route element={<SignedIn />}>
           <Route path="/dashboard" element={<DashboardPage />} />
           <Route path="/books" element={<BooksPage />} />

@@ -179,25 +179,26 @@ export function DetailsForm({ fields, initial, submitLabel, onSubmit, children }
 /** A box for a barcode scanner, which types the number and presses Enter. */
 export function ScanBox({ label, hint, placeholder, buttonLabel, onScan, look = 'main', numeric = true, inputRef, disabled, autoFocus }) {
   const [value, setValue] = useState('')
-  const [busy, setBusy] = useState(false)
+  const [state, setState] = useState('ready') // a phone scanner waits while it is 'busy'
+  const busy = state === 'busy'
 
   const submit = async (event) => {
     event.preventDefault()
     const text = value.trim()
     if (!text || busy) return
-    setBusy(true)
+    setState('busy')
     try {
       await onScan(numeric ? Number(text) : text)
       setValue('')
+      setState('ready')
     } catch {
       event.target.querySelector('input').select() // already reported; let the next scan replace it
-    } finally {
-      setBusy(false)
+      setState('failed')
     }
   }
 
   return (
-    <form onSubmit={submit}>
+    <form onSubmit={submit} data-scan={state}>
       <Field label={label} hint={hint}>
         <div className="flex gap-2">
           <input
