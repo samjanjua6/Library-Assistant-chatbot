@@ -107,7 +107,7 @@ export default function ImportPanel({ desk, report, onDone, onClose }) {
       {preview?.problem_count > 0 && (
         <Panel title={t('Remarks: {count}', { count: large(preview.problem_count) })} about="Correct these in the file and choose it again, or add the books as they are.">
           <div className="max-h-80 overflow-y-auto">
-            <DataTable columns={['Line', '']} rows={preview.problems.map((problem) => [problem.line, said(problem.text)])} />
+            <DataTable pageSize={20} columns={['Line', '']} rows={preview.problems.map((problem) => [problem.line, said(problem.text)])} />
           </div>
           {preview.problem_count > preview.problems.length && <p className="mt-3 text-xs text-muted">{t('The first {count} are shown.', { count: preview.problems.length })}</p>}
         </Panel>

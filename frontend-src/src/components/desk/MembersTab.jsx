@@ -2,11 +2,11 @@ import { useCallback, useEffect, useMemo, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { getJson, sendJson } from '../../lib/api'
 import { t } from '../../lib/language'
+import { useServerPages } from '../../lib/pages'
 import MemberAccount from './MemberAccount'
-import { Badge, Button, DataTable, DetailsForm, ListAndDetail, Panel, inputClass } from '../ui'
+import { Badge, Button, DataTable, DetailsForm, ListAndDetail, Pager, Panel, inputClass } from '../ui'
 
 export default function MembersTab({ desk, act, report, refresh, initialId }) {
-  const [list, setList] = useState({ members: [], total: 0 })
   const [search, setSearch] = useState('')
   const [categories, setCategories] = useState([])
   const [member, setMember] = useState(null)
@@ -14,10 +14,9 @@ export default function MembersTab({ desk, act, report, refresh, initialId }) {
   const navigate = useNavigate()
 
   const fail = useCallback((error) => report({ error: error.message }), [report])
-  const loadMembers = useCallback(
-    () => getJson(`${desk}/members?q=${encodeURIComponent(search)}`).then(setList).catch(fail), [desk, search, fail])
+  const { data, reload, pager } = useServerPages(`${desk}/members?q=${encodeURIComponent(search)}`, 20, fail)
+  const list = data ?? { members: [], total: 0 }
   useEffect(() => { getJson(`${desk}/categories`).then(setCategories).catch(fail) }, [desk, fail])
-  useEffect(() => { loadMembers() }, [loadMembers])
 
   const open = useCallback(
     (id) => getJson(`${desk}/members/${id}`).then((m) => { setMember(m); setForm(null) }).catch(fail), [desk, fail])
@@ -54,7 +53,7 @@ export default function MembersTab({ desk, act, report, refresh, initialId }) {
       setMember(saved)
       setForm(null)
       report({ message: t('Saved {name}.', { name: `${saved.full_name || saved.username} (${saved.member_no})` }) })
-      loadMembers()
+      reload()
       refresh()
     } catch (error) { fail(error) }
   }
@@ -77,9 +76,7 @@ export default function MembersTab({ desk, act, report, refresh, initialId }) {
           <div className="text-end"><Button small aria-label={t('Open {name}', { name: m.full_name || m.username })} onClick={() => open(m.id)}>Open</Button></div>,
         ])}
       />
-      {list.total > list.members.length && (
-        <p className="text-xs text-muted mt-3">{t('The newest {count} are shown. Search to find others.', { count: list.members.length })}</p>
-      )}
+      <Pager {...pager} />
     </Panel>
   )
 

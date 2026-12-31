@@ -367,7 +367,7 @@ def test_labels_and_cards_are_pdfs():
 # --- Stocktaking ---
 
 def test_stocktake_finds_missing_books():
-    assert get("/stocktake") == {"running": False}
+    assert not get("/stocktake")["running"]
     post("/stocktake/scan", status=400, accession_no=1)
     issue(1, 3)
     post("/stocktake")

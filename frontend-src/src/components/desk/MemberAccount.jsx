@@ -142,6 +142,7 @@ export default function MemberAccount({ desk, member, act, onEdit, onPhotoChange
         <details className="mt-5">
           <summary className="font-semibold text-sm mb-2 cursor-pointer">{t('Paid and waived fines')} ({member.settled_fines.length})</summary>
           <DataTable
+            key={member.id} pageSize={10}
             columns={['Date', 'For', 'Amount', 'Settled']}
             rows={member.settled_fines.map((fine) => [
               <span className="whitespace-nowrap">{day(fine.created_at)}</span>,

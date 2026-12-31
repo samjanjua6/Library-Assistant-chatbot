@@ -3,8 +3,9 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import ConfirmModal from '../ConfirmModal'
 import { formatMoney, getJson, request, sendJson } from '../../lib/api'
 import { said, t } from '../../lib/language'
+import { usePages, useServerPages } from '../../lib/pages'
 import { useSession } from '../../lib/session'
-import { Badge, Button, DataTable, DetailsForm, Panel, inputClass } from '../ui'
+import { Badge, Button, DataTable, DetailsForm, Pager, Panel, inputClass } from '../ui'
 
 const KNOWLEDGE = '/api/library/admin/knowledge-base'
 const NEW_CATEGORY = { name: '', max_books: 3, loan_days: 14, max_renewals: 1, fine_per_day: 10 }
@@ -57,6 +58,7 @@ function Categories({ desk, report, currency }) {
 
 function AssistantDocuments({ report }) {
   const [documents, setDocuments] = useState(null)
+  const { shown, pager } = usePages(documents ?? [], 10)
   const [busy, setBusy] = useState('')
   const [question, setQuestion] = useState(null) // { title, message, confirmText, onConfirm }
   const picker = useRef(null)
@@ -101,7 +103,7 @@ function AssistantDocuments({ report }) {
         ? <p className="text-sm text-muted">{t('No documents yet. Until you add some, the assistant cannot answer questions about the rules.')}</p>
         : (
           <ul className="divide-y divide-line">
-            {documents.map((doc) => (
+            {shown.map((doc) => (
               <li key={doc.filename} className="flex items-center justify-between gap-3 py-1.5">
                 <span className="text-sm font-medium min-w-0 break-words"><bdi>{doc.filename}</bdi></span>
                 <button
@@ -120,6 +122,7 @@ function AssistantDocuments({ report }) {
             ))}
           </ul>
         ))}
+      <Pager {...pager} />
       {documents?.length > 0 && (
         <div className="mt-4 pt-4 border-t border-line flex flex-wrap items-center gap-3">
           <Button small disabled={Boolean(busy)} onClick={() => run('Reading every document again. This can take a minute…', () => sendJson(`${KNOWLEDGE}/reingest`), 'The assistant has read every document again.')}>
@@ -132,25 +135,21 @@ function AssistantDocuments({ report }) {
   )
 }
 
-function Librarians({ report }) {
+function Librarians({ desk, report }) {
   const { user: me } = useSession()
-  const [users, setUsers] = useState([])
   const [search, setSearch] = useState('')
   const [chosen, setChosen] = useState(null)
-  const load = useCallback(() => getJson('/api/admin/users').then(setUsers).catch((e) => report({ error: e.message })), [report])
-  useEffect(() => { load() }, [load])
-
-  const text = search.trim().toLowerCase()
-  const shown = text
-    ? users.filter((u) => `${u.username} ${u.email}`.toLowerCase().includes(text)).slice(0, 10)
-    : users.filter((u) => u.is_admin)
+  const fail = useCallback((e) => report({ error: e.message }), [report])
+  const text = search.trim()
+  // Those who are librarians now, or anyone who matches the search
+  const { data, reload, pager } = useServerPages(`${desk}/members?${text ? `q=${encodeURIComponent(text)}` : 'librarians=true'}`, 10, fail)
 
   const change = async () => {
     try {
       const saved = await sendJson(`/api/admin/users/${chosen.id}/role`, {}, 'PUT')
       report({ message: t(saved.is_admin ? '{name} is now a librarian.' : '{name} is no longer a librarian.', { name: saved.username }) })
-      load()
-    } catch (e) { report({ error: e.message }) }
+      reload()
+    } catch (e) { fail(e) }
   }
 
   return (
@@ -164,8 +163,8 @@ function Librarians({ report }) {
       <input type="search" aria-label={t('Find a person')} placeholder={t('Find a person to add')} className={`${inputClass} mb-3`} value={search} onChange={(e) => setSearch(e.target.value)} />
       <DataTable
         columns={['Name', '', '']} empty="Nobody matches."
-        rows={shown.map((u) => [
-          <div><span className="font-medium">{u.username}</span><div className="text-xs text-muted">{u.email}</div></div>,
+        rows={(data?.members ?? []).map((u) => [
+          <div><bdi className="font-medium">{u.full_name || u.username}</bdi><div className="text-xs text-muted"><bdi>{u.username} · {u.email}</bdi></div></div>,
           u.is_admin && <Badge tone="good">Librarian</Badge>,
           <div className="text-end">
             {u.id === me.id ? <span className="text-xs text-muted">{t('You')}</span>
@@ -173,6 +172,7 @@ function Librarians({ report }) {
           </div>,
         ])}
       />
+      <Pager {...pager} />
     </Panel>
   )
 }
@@ -182,7 +182,7 @@ export default function SettingsTab({ desk, report, currency }) {
     <div className="space-y-6 max-w-3xl">
       <Categories desk={desk} report={report} currency={currency} />
       <AssistantDocuments report={report} />
-      <Librarians report={report} />
+      <Librarians desk={desk} report={report} />
     </div>
   )
 }

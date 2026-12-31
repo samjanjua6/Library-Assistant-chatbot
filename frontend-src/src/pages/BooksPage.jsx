@@ -1,7 +1,7 @@
 import { Search } from 'lucide-react'
 import { useCallback, useEffect, useState } from 'react'
 import { Link, useSearchParams } from 'react-router-dom'
-import { Badge, Button, News, Page, Panel, Spinner, inputClass } from '../components/ui'
+import { Badge, Button, News, Page, Pager, Panel, Spinner, inputClass } from '../components/ui'
 import { getJson, sendJson } from '../lib/api'
 import { said, t } from '../lib/language'
 
@@ -38,28 +38,38 @@ function BookRow({ book, onReserve }) {
 export default function BooksPage() {
   const [params, setParams] = useSearchParams()
   const search = params.get('q') ?? ''
+  const page = Math.max(1, Math.trunc(Number(params.get('page'))) || 1) // in the address, so that Back returns to it
   const [text, setText] = useState(search)
   const [result, setResult] = useState(null)
-  const [shown, setShown] = useState(PAGE_SIZE)
   const [news, setNews] = useState(null)
 
   // Search shortly after the last key was pressed
   useEffect(() => {
     if (text.trim() === search) return
     const timer = setTimeout(() => {
-      setShown(PAGE_SIZE)
       setParams(text.trim() ? { q: text.trim() } : {}, { replace: true })
     }, 300)
     return () => clearTimeout(timer)
   }, [text, search, setParams])
 
   const load = useCallback(
-    () => getJson(`/api/library/books?limit=${Math.min(shown, 100)}&q=${encodeURIComponent(search)}`), [search, shown])
+    () => getJson(`/api/library/books?skip=${(page - 1) * PAGE_SIZE}&limit=${PAGE_SIZE}&q=${encodeURIComponent(search)}`), [search, page])
+  const toPage = useCallback((number, options) => setParams((old) => {
+    const next = new URLSearchParams(old)
+    if (number > 1) next.set('page', number)
+    else next.delete('page')
+    return next
+  }, options), [setParams])
   useEffect(() => {
     let current = true // ignore a slow answer to an earlier search
-    load().then((data) => current && setResult(data)).catch((e) => current && setNews({ error: e.message }))
+    load().then((data) => {
+      if (!current) return
+      const last = Math.max(1, Math.ceil(data.total / PAGE_SIZE))
+      if (page > last) toPage(last, { replace: true }) // an old address of a list that has become shorter
+      else setResult(data)
+    }).catch((e) => current && setNews({ error: e.message }))
     return () => { current = false }
-  }, [load])
+  }, [load, page, toPage])
 
   const reserve = async (book) => {
     try {
@@ -97,13 +107,7 @@ export default function BooksPage() {
           <ul className="divide-y divide-line">
             {result.books.map((book) => <BookRow key={book.id} book={book} onReserve={() => reserve(book)} />)}
           </ul>
-          {result.total > result.books.length && (
-            <div className="mt-4 text-center">
-              {result.books.length < 100
-                ? <Button onClick={() => setShown((n) => n + PAGE_SIZE)}>{t('Show more')}</Button>
-                : <p className="text-sm text-muted">{t('Type more words to narrow this down.')}</p>}
-            </div>
-          )}
+          <Pager page={page} size={PAGE_SIZE} total={result.total} onPage={toPage} />
         </Panel>
       ))}
     </Page>

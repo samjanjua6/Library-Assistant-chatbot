@@ -2,7 +2,8 @@ import { useCallback, useEffect, useState } from 'react'
 import { Link, useNavigate } from 'react-router-dom'
 import { day, download, getJson, sendJson } from '../../lib/api'
 import { status, t } from '../../lib/language'
-import { Button, DataTable, DetailsForm, ListAndDetail, Panel, inputClass } from '../ui'
+import { useServerPages } from '../../lib/pages'
+import { Button, DataTable, DetailsForm, ListAndDetail, Pager, Panel, inputClass } from '../ui'
 import ImportPanel from './ImportPanel'
 
 const bookFields = (currency) => [
@@ -38,7 +39,6 @@ const MemberLink = ({ id, name, number }) => (
 export default function BooksTab({ desk, report, refresh, initialId, currency }) {
   const fields = bookFields(currency)
   const navigate = useNavigate()
-  const [list, setList] = useState({ books: [], total: 0 })
   const [search, setSearch] = useState('')
   const [book, setBook] = useState(null)
   const [adding, setAdding] = useState(false)
@@ -46,11 +46,10 @@ export default function BooksTab({ desk, report, refresh, initialId, currency })
   const [history, setHistory] = useState(null) // everyone who borrowed one of the copies
 
   const fail = useCallback((error) => report({ error: error.message }), [report])
-  const load = useCallback(
-    () => getJson(`${desk}/books?q=${encodeURIComponent(search)}`).then(setList).catch(fail), [desk, search, fail])
+  const { data, reload, pager } = useServerPages(`${desk}/books?q=${encodeURIComponent(search)}`, 20, fail)
+  const list = data ?? { books: [], total: 0 }
   const open = useCallback(
     (id) => getJson(`${desk}/books/${id}`).then((b) => { setBook(b); setAdding(false); setHistory(null) }).catch(fail), [desk, fail])
-  useEffect(() => { load() }, [load])
   useEffect(() => { if (initialId) open(initialId) }, [initialId, open])
 
   const save = async (path, body, method, message) => {
@@ -59,7 +58,7 @@ export default function BooksTab({ desk, report, refresh, initialId, currency })
       setAdding(false)
       setHistory(null)
       report({ message })
-      load()
+      reload()
       refresh()
     } catch (error) { fail(error) }
   }
@@ -99,9 +98,7 @@ export default function BooksTab({ desk, report, refresh, initialId, currency })
           <div className="text-end"><Button small aria-label={t('Open {name}', { name: b.title })} onClick={() => open(b.id)}>Open</Button></div>,
         ])}
       />
-      {list.total > list.books.length && (
-        <p className="text-xs text-muted mt-3">{t('The newest {count} are shown. Search to find others.', { count: list.books.length })}</p>
-      )}
+      <Pager {...pager} />
     </Panel>
   )
 
@@ -120,6 +117,7 @@ export default function BooksTab({ desk, report, refresh, initialId, currency })
     <>
       <Panel title={<bdi>{book.title}</bdi>} about={<bdi>{book.author}</bdi>} actions={<><Button small onClick={exportRecord}>Standard record</Button>{book.copies.length > 0 && <Button small onClick={printLabels}>Print labels</Button>}</>}>
         <DataTable
+          key={book.id} pageSize={20}
           columns={['No.', 'Status', 'With', '']}
           empty="No copies yet."
           rows={book.copies.map((copy) => [
@@ -148,6 +146,7 @@ export default function BooksTab({ desk, report, refresh, initialId, currency })
               <Button small onClick={() => setHistory(null)}>Close</Button>
             </div>
             <DataTable
+              key={history.accession_no} pageSize={10}
               columns={['Member', 'Issued', 'Due', 'Returned']}
               empty="Nobody has borrowed this copy yet."
               rows={history.loans.map((loan) => [
@@ -184,7 +183,7 @@ export default function BooksTab({ desk, report, refresh, initialId, currency })
     return (
       <ImportPanel
         desk={desk} report={report} onClose={() => { report(null); setImporting(false) }}
-        onDone={(news) => { report(news); setImporting(false); load(); refresh() }}
+        onDone={(news) => { report(news); setImporting(false); reload(); refresh() }}
       />
     )
   }

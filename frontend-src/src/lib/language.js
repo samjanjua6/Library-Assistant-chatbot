@@ -24,7 +24,8 @@ export const status = (word) => {
   return t(text.charAt(0).toUpperCase() + text.slice(1))
 }
 
-const SHAPES = { count: '[\\d,]+', date: '\\d.*' }
+const NUMBER = '[\\d,]+'
+const SHAPES = { count: NUMBER, first: NUMBER, last: NUMBER, total: NUMBER, date: '\\d.*' }
 const fixedLength = (text) => text.replace(/\{\w+\}/g, '').length
 // The text with the most words of its own first: "Returned '{title}' ({number})." before "Returned {date}"
 const patterns = Object.keys(URDU).filter((text) => text.includes('{')).sort((a, b) => fixedLength(b) - fixedLength(a)).map((text) => [

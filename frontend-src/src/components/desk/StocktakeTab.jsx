@@ -1,24 +1,24 @@
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useState } from 'react'
 import ConfirmModal from '../ConfirmModal'
-import { day, getJson, sendJson } from '../../lib/api'
+import { day, sendJson } from '../../lib/api'
 import { said, t } from '../../lib/language'
-import { Button, DataTable, Panel, ScanBox } from '../ui'
+import { useServerPages } from '../../lib/pages'
+import { Button, DataTable, Pager, Panel, ScanBox } from '../ui'
 
 export default function StocktakeTab({ desk, report, refresh }) {
-  const [state, setState] = useState(null)
   const [scans, setScans] = useState([])
   const [finishing, setFinishing] = useState(null) // whether to mark the rest as missing
 
   const fail = useCallback((error) => report({ error: error.message }), [report])
-  const load = useCallback(() => getJson(`${desk}/stocktake`).then(setState).catch(fail), [desk, fail])
-  useEffect(() => { load() }, [load])
+  // The answer also says how the count is going. Its pages are the copies that were not found yet
+  const { data: state, reload, pager } = useServerPages(`${desk}/stocktake`, 50, fail)
 
   const scan = async (accession_no) => {
     try {
       const found = await sendJson(`${desk}/stocktake/scan`, { accession_no })
       setScans((old) => [found, ...old].slice(0, 20))
       report({ message: `${found.accession_no} · ${found.title}`, notes: found.note ? [found.note] : [] })
-      load()
+      reload()
     } catch (error) { fail(error); throw error }
   }
 
@@ -28,7 +28,7 @@ export default function StocktakeTab({ desk, report, refresh }) {
     try {
       report(await sendJson(`${desk}/stocktake/finish`, { mark_missing }))
       setScans([])
-      load()
+      reload()
       refresh()
     } catch (error) { fail(error) }
   }
@@ -40,7 +40,7 @@ export default function StocktakeTab({ desk, report, refresh }) {
         <p className="text-sm text-muted mb-4">
           {t('Scan every book on the shelves. Afterwards you see which books were not found and can mark them as missing. The library can stay open while you count, and you can stop and carry on another day.')}
         </p>
-        <Button look="main" onClick={() => sendJson(`${desk}/stocktake`).then(setState).catch(fail)}>Start stocktaking</Button>
+        <Button look="main" onClick={() => sendJson(`${desk}/stocktake`).then(reload).catch(fail)}>Start stocktaking</Button>
       </Panel>
     )
   }
@@ -53,7 +53,7 @@ export default function StocktakeTab({ desk, report, refresh }) {
         onConfirm={finish}
         title="Finish stocktaking"
         message={finishing
-          ? t('Mark the {count} books that were not found as missing? Members can no longer borrow them.', { count: state.not_found })
+          ? t('Mark the {count} books that were not found as missing? Members can no longer borrow them.', { count: state.total })
           : 'Finish without changing any book?'}
         confirmText="Finish"
       />
@@ -71,11 +71,9 @@ export default function StocktakeTab({ desk, report, refresh }) {
           <Button onClick={() => setFinishing(false)}>Finish without changes</Button>
         </div>
       </Panel>
-      <Panel title={t('Not found yet: {count}', { count: state.not_found })}>
+      <Panel title={t('Not found yet: {count}', { count: state.total })}>
         <DataTable columns={['No.', 'Title']} empty="Every book was found." rows={state.not_found_copies.map((c) => [c.accession_no, <bdi>{c.title}</bdi>])} />
-        {state.not_found > state.not_found_copies.length && (
-          <p className="text-xs text-muted mt-2">{t('The first {count} are shown.', { count: state.not_found_copies.length })}</p>
-        )}
+        <Pager {...pager} />
       </Panel>
     </div>
   )

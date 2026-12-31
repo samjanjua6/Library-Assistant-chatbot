@@ -4,7 +4,7 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Optional
 
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Query, Session, joinedload
 
 from .circulation import LibraryError, find_copy, lock_book, set_copy_status, sync_counts
 from .model import Copy, Loan, Stocktake, StocktakeScan
@@ -49,19 +49,19 @@ def scan(db: Session, stocktake: Stocktake, accession_no: int) -> tuple[Copy, Op
     return copy, notes.get(copy.status)
 
 
-def not_found(db: Session, stocktake: Stocktake) -> list[Copy]:
+def not_found(db: Session, stocktake: Stocktake) -> Query:
     """Copies that should be on the shelf but were not scanned."""
     scanned = db.query(StocktakeScan.copy_id).filter(StocktakeScan.stocktake_id == stocktake.id)
     # A book that came back after counting began may stand on a shelf that was already done
     came_back = db.query(Loan.copy_id).filter(
         Loan.returned_at >= stocktake.started_at, Loan.copy_id.is_not(None)
     )
-    return db.query(Copy).filter(
+    return db.query(Copy).options(joinedload(Copy.book)).filter(
         Copy.status == Copy.AVAILABLE,
         Copy.added_at < stocktake.started_at,
         Copy.id.not_in(scanned),
         Copy.id.not_in(came_back),
-    ).order_by(Copy.accession_no).all()
+    ).order_by(Copy.accession_no)
 
 
 def finish(db: Session, stocktake: Stocktake, mark_missing: bool) -> int:
@@ -69,7 +69,7 @@ def finish(db: Session, stocktake: Stocktake, mark_missing: bool) -> int:
     marked = 0
     if mark_missing:
         by_book: dict[int, list[Copy]] = {}
-        for copy in not_found(db, stocktake):
+        for copy in not_found(db, stocktake).all():
             by_book.setdefault(copy.book_id, []).append(copy)
         for book_id in sorted(by_book):
             book = lock_book(db, book_id)

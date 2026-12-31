@@ -1,6 +1,7 @@
-import { ArrowLeft, X } from 'lucide-react'
-import { useEffect, useState } from 'react'
+import { ArrowLeft, ChevronLeft, ChevronRight, X } from 'lucide-react'
+import { useEffect, useRef, useState } from 'react'
 import { said, t } from '../lib/language'
+import { usePages } from '../lib/pages'
 import { useSession } from '../lib/session'
 
 export const inputClass =
@@ -218,24 +219,78 @@ export function ScanBox({ label, hint, placeholder, buttonLabel, onScan, look = 
   )
 }
 
-export function DataTable({ columns, rows, empty = 'Nothing to show.' }) {
+/** The first and last page and those around the present one, with 0 for a gap: 1 0 4 5 6 0 20 */
+function pageNumbers(page, last) {
+  if (last <= 7) return Array.from({ length: last }, (_, i) => i + 1)
+  const from = Math.max(2, Math.min(page - 1, last - 4))
+  const to = Math.min(last - 1, Math.max(page + 1, 5))
+  const middle = Array.from({ length: to - from + 1 }, (_, i) => from + i)
+  return [1, ...(from > 2 ? [0] : []), ...middle, ...(to < last - 1 ? [0] : []), last]
+}
+
+/** The pages of a long list. Shows nothing when one page is enough. See lib/pages.js */
+export function Pager({ page, size, total, onPage }) {
+  const box = useRef(null)
+  const last = Math.ceil(total / size)
+  if (last <= 1) return null
+
+  const go = (next) => {
+    onPage(next)
+    const list = box.current.closest('section')
+    if (list?.getBoundingClientRect().top < 0) list.scrollIntoView()
+  }
+  const look = 'grid place-items-center min-w-8 sm:min-w-9 h-9 px-1 rounded-lg text-sm font-medium'
+  const step = (next, label, Icon) => (
+    <button type="button" disabled={next < 1 || next > last} onClick={() => go(next)} title={t(label)} aria-label={t(label)} className={`${look} text-muted hover:bg-soft hover:text-ink disabled:opacity-40 disabled:pointer-events-none`}>
+      <Icon size={18} className="rtl:-scale-x-100" />
+    </button>
+  )
+  return (
+    <nav ref={box} aria-label={t('Pages')} className="mt-4 pt-3 border-t border-line flex flex-wrap items-center justify-between gap-x-4 gap-y-2">
+      <p className="text-xs text-muted" aria-live="polite">
+        {t('{first}–{last} of {total}', Object.fromEntries(Object.entries({
+          first: (page - 1) * size + 1, last: Math.min(page * size, total), total,
+        }).map(([name, number]) => [name, number.toLocaleString('en-US')])))}
+      </p>
+      <div className="flex flex-wrap items-center sm:gap-0.5">
+        {step(page - 1, 'Previous page', ChevronLeft)}
+        {pageNumbers(page, last).map((number, i) => (number ? (
+          <button
+            key={i} type="button" onClick={() => go(number)} aria-label={t('Page {number}', { number })} aria-current={number === page ? 'page' : undefined}
+            className={`${look} ${number === page ? 'bg-brand-soft text-brand' : 'text-muted hover:bg-soft hover:text-ink'}`}
+          >
+            {number}
+          </button>
+        ) : <span key={i} aria-hidden className="px-0.5 text-muted">…</span>))}
+        {step(page + 1, 'Next page', ChevronRight)}
+      </div>
+    </nav>
+  )
+}
+
+/** All rows are given at once. A long table is shown page by page. */
+export function DataTable({ columns, rows, empty = 'Nothing to show.', pageSize = 100 }) {
+  const { shown, pager } = usePages(rows, pageSize)
   if (!rows.length) return <p className="text-sm text-muted py-2">{said(empty)}</p>
   return (
-    <div className="overflow-x-auto -mx-1 px-1">
-      <table className="w-full text-start text-sm border-collapse">
-        <thead>
-          <tr className="border-b border-line text-xs text-muted">
-            {columns.map((column, i) => <th key={i} className="pb-2 pe-4 last:pe-0 text-start font-medium whitespace-nowrap">{said(column)}</th>)}
-          </tr>
-        </thead>
-        <tbody>
-          {rows.map((cells, i) => (
-            <tr key={i} className="border-b border-line last:border-0">
-              {cells.map((cell, j) => <td key={j} className="py-2.5 pe-4 last:pe-0 align-top">{cell}</td>)}
+    <>
+      <div className="overflow-x-auto -mx-1 px-1">
+        <table className="w-full text-start text-sm border-collapse">
+          <thead>
+            <tr className="border-b border-line text-xs text-muted">
+              {columns.map((column, i) => <th key={i} className="pb-2 pe-4 last:pe-0 text-start font-medium whitespace-nowrap">{said(column)}</th>)}
             </tr>
-          ))}
-        </tbody>
-      </table>
-    </div>
+          </thead>
+          <tbody>
+            {shown.map((cells, i) => (
+              <tr key={i} className="border-b border-line last:border-0">
+                {cells.map((cell, j) => <td key={j} className="py-2.5 pe-4 last:pe-0 align-top">{cell}</td>)}
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+      <Pager {...pager} />
+    </>
   )
 }

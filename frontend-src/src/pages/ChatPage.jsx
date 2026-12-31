@@ -5,9 +5,10 @@ import { useSearchParams } from 'react-router-dom'
 import ChatInput from '../components/ChatInput'
 import ConfirmModal from '../components/ConfirmModal'
 import MessageList from '../components/MessageList'
-import { Button, Notice } from '../components/ui'
+import { Button, Notice, Pager } from '../components/ui'
 import { day, getJson, request, sendJson } from '../lib/api'
 import { said, t } from '../lib/language'
+import { usePages } from '../lib/pages'
 import { useSession } from '../lib/session'
 
 const DONE_SENTINEL = '[DONE]'
@@ -92,6 +93,7 @@ export default function ChatPage() {
   const [isStreaming, setIsStreaming] = useState(false)
   const [toolStatus, setToolStatus] = useState('')
   const [sessions, setSessions] = useState([])
+  const { shown: shownSessions, pager: sessionPager } = usePages(sessions, 20)
   const [showHistory, setShowHistory] = useState(false)
   const [chatToDelete, setChatToDelete] = useState(null)
   // Coming back from another page continues the same chat
@@ -400,20 +402,23 @@ export default function ChatPage() {
       <div className="flex-1 min-h-0 overflow-y-auto">
         <div className="max-w-3xl mx-auto px-4 py-6">
           {showHistory ? (
-            <ul className="divide-y divide-line rounded-xl border border-line bg-card">
-              {sessions.map((chat) => (
-                <li key={chat.id} className="flex items-center">
-                  <button type="button" onClick={() => openChat(chat.id)} aria-current={chat.id === activeSessionId || undefined} className="flex-1 min-w-0 px-4 py-3 text-start hover:bg-soft">
-                    <span className={`block truncate text-sm font-medium ${chat.id === activeSessionId ? 'text-brand' : ''}`}><bdi>{chat.title || t('New chat')}</bdi></span>
-                    <span className="text-xs text-muted">{day(chat.created_at)}</span>
-                  </button>
-                  <button type="button" onClick={() => setChatToDelete(chat)} aria-label={t('Delete {name}', { name: chat.title || t('New chat') })} className="m-1.5 p-2.5 rounded-lg text-muted hover:text-bad hover:bg-bad-soft">
-                    <Trash2 size={16} />
-                  </button>
-                </li>
-              ))}
-              {sessions.length === 0 && <li className="px-4 py-6 text-sm text-muted text-center">{t('No past chats.')}</li>}
-            </ul>
+            <section>
+              <ul className="divide-y divide-line rounded-xl border border-line bg-card">
+                {shownSessions.map((chat) => (
+                  <li key={chat.id} className="flex items-center">
+                    <button type="button" onClick={() => openChat(chat.id)} aria-current={chat.id === activeSessionId || undefined} className="flex-1 min-w-0 px-4 py-3 text-start hover:bg-soft">
+                      <span className={`block truncate text-sm font-medium ${chat.id === activeSessionId ? 'text-brand' : ''}`}><bdi>{chat.title || t('New chat')}</bdi></span>
+                      <span className="text-xs text-muted">{day(chat.created_at)}</span>
+                    </button>
+                    <button type="button" onClick={() => setChatToDelete(chat)} aria-label={t('Delete {name}', { name: chat.title || t('New chat') })} className="m-1.5 p-2.5 rounded-lg text-muted hover:text-bad hover:bg-bad-soft">
+                      <Trash2 size={16} />
+                    </button>
+                  </li>
+                ))}
+                {sessions.length === 0 && <li className="px-4 py-6 text-sm text-muted text-center">{t('No past chats.')}</li>}
+              </ul>
+              <Pager {...sessionPager} />
+            </section>
           ) : conversation.length === 0 ? (
             <div className="py-6 sm:py-14">
               <h2 className="text-2xl font-bold">{t('Hello {name}, what can I help you find?', { name: user.username })}</h2>

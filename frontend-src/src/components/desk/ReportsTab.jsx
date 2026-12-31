@@ -1,7 +1,8 @@
-import { useEffect, useState } from 'react'
+import { useCallback, useEffect, useState } from 'react'
 import { day, download, getJson } from '../../lib/api'
 import { said, status, t } from '../../lib/language'
-import { Button, DataTable, Field, Panel, inputClass } from '../ui'
+import { useServerPages } from '../../lib/pages'
+import { Button, DataTable, Field, Pager, Panel, inputClass } from '../ui'
 
 const daysAgo = (days) => new Date(Date.now() - days * 24 * 60 * 60 * 1000).toISOString().slice(0, 10)
 
@@ -11,7 +12,6 @@ export default function ReportsTab({ desk, report, initialReport }) {
   const [reports, setReports] = useState([])
   const [name, setName] = useState(initialReport ?? 'overdue')
   const [dates, setDates] = useState({ first_day: daysAgo(30), last_day: daysAgo(0) })
-  const [result, setResult] = useState(null)
 
   const usesDates = reports.find((r) => r.name === name)?.uses_dates
   const ready = !usesDates || (dates.first_day && dates.last_day)
@@ -21,14 +21,8 @@ export default function ReportsTab({ desk, report, initialReport }) {
     getJson(`${desk}/reports`).then(setReports).catch((e) => report({ error: e.message }))
   }, [desk, report])
 
-  useEffect(() => {
-    if (!reports.length || !ready) return
-    let current = true // ignore a slow answer to an earlier choice
-    getJson(`${desk}/reports/${name}?${query}`)
-      .then((answer) => current && setResult(answer))
-      .catch((e) => { if (current) { setResult(null); report({ error: e.message }) } })
-    return () => { current = false }
-  }, [desk, report, reports, name, query, ready])
+  const fail = useCallback((e) => report({ error: e.message }), [report])
+  const { data: result, pager } = useServerPages(reports.length && ready ? `${desk}/reports/${name}?${query}` : null, 50, fail)
 
   const dailyReport = () =>
     download('/api/admin/download-report', `library_report_${daysAgo(0)}.pdf`).catch((e) => report({ error: e.message }))
@@ -61,7 +55,6 @@ export default function ReportsTab({ desk, report, initialReport }) {
         <>
           <p className="text-sm text-muted mb-3">
             {t(result.total === 1 ? '{count} entry' : '{count} entries', { count: result.total })}
-            {result.total > result.rows.length && ` · ${t('The first {count} are shown; the download has all of them.', { count: result.rows.length })}`}
           </p>
           <DataTable columns={result.columns} rows={result.rows.map((row) => row.map((value, i) => {
             if (isDate(value)) return <span className="whitespace-nowrap">{day(value)}</span>
@@ -71,6 +64,7 @@ export default function ReportsTab({ desk, report, initialReport }) {
             if (column === 'About') return status(value)
             return typeof value === 'string' ? <bdi>{value}</bdi> : value
           }))} />
+          <Pager {...pager} />
         </>
       )}
     </Panel>

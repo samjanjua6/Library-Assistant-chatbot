@@ -4,10 +4,10 @@ from __future__ import annotations
 import csv
 import io
 from datetime import date, datetime, time, timedelta
-from typing import Any, Callable, NamedTuple
+from typing import Any, Callable, NamedTuple, Optional
 
 from sqlalchemy import func
-from sqlalchemy.orm import Session, joinedload
+from sqlalchemy.orm import Query, Session, joinedload
 
 from ..core.config import settings
 from ..users.model import User
@@ -15,11 +15,14 @@ from . import circulation
 from .model import Book, Copy, Fine, Loan, Reminder
 
 
+Rows = tuple[Query, Callable[[Any], list[Any]]]  # what to look up, and how to write one row of it
+
+
 class Report(NamedTuple):
     title: str
     uses_dates: bool
     columns: list[str]
-    rows: Callable[[Session, datetime, datetime], list[list[Any]]]
+    rows: Callable[[Session, datetime, datetime], Rows]
 
 
 def _name(user: User) -> str:
@@ -34,113 +37,110 @@ def _accession(loan: Loan):
     return loan.copy.accession_no if loan.copy else ""
 
 
-def _loans(db: Session):
-    return db.query(Loan).options(joinedload(Loan.book), joinedload(Loan.copy), joinedload(Loan.user))
+def _today() -> datetime:
+    return datetime.combine(datetime.utcnow().date(), time.min)
 
 
-def _overdue(db: Session, start: datetime, end: datetime) -> list[list[Any]]:
-    loans = _loans(db).filter(Loan.status == "borrowed").order_by(Loan.due_date).all()
-    today = datetime.utcnow().date()
-    return [
-        [_accession(l), l.book.title, l.user.member_no, _name(l.user), l.user.email, _day(l.due_date),
-         (today - l.due_date.date()).days, circulation.late_fee(db, l)]
-        for l in loans if circulation.is_overdue(l)
+def _loans(db: Session, *conditions) -> Query:
+    return db.query(Loan).options(
+        joinedload(Loan.book), joinedload(Loan.copy), joinedload(Loan.user)
+    ).filter(*conditions)
+
+
+def _overdue(db: Session, start: datetime, end: datetime) -> Rows:
+    today = _today()
+    loans = _loans(db, Loan.status == "borrowed", Loan.due_date < today).order_by(Loan.due_date, Loan.id)
+    return loans, lambda l: [
+        _accession(l), l.book.title, l.user.member_no, _name(l.user), l.user.email, _day(l.due_date),
+        (today.date() - l.due_date.date()).days, circulation.late_fee(db, l),
     ]
 
 
-def _on_loan(db: Session, start: datetime, end: datetime) -> list[list[Any]]:
-    loans = _loans(db).filter(Loan.status == "borrowed").order_by(Loan.due_date, Loan.id).all()
-    return [[_accession(l), l.book.title, l.user.member_no, _name(l.user), _day(l.borrowed_at), _day(l.due_date)]
-            for l in loans]
-
-
-def _issued(db: Session, start: datetime, end: datetime) -> list[list[Any]]:
-    loans = _loans(db).filter(Loan.borrowed_at >= start, Loan.borrowed_at < end).order_by(Loan.borrowed_at).all()
-    return [
-        [_day(l.borrowed_at), _accession(l), l.book.title, l.user.member_no, _name(l.user), _day(l.due_date), l.status]
-        for l in loans
+def _on_loan(db: Session, start: datetime, end: datetime) -> Rows:
+    loans = _loans(db, Loan.status == "borrowed").order_by(Loan.due_date, Loan.id)
+    return loans, lambda l: [
+        _accession(l), l.book.title, l.user.member_no, _name(l.user), _day(l.borrowed_at), _day(l.due_date),
     ]
 
 
-def _returned(db: Session, start: datetime, end: datetime) -> list[list[Any]]:
-    loans = _loans(db).filter(Loan.returned_at >= start, Loan.returned_at < end).order_by(Loan.returned_at).all()
-    return [
-        [_day(l.returned_at), _accession(l), l.book.title, l.user.member_no, _name(l.user), _day(l.due_date)]
-        for l in loans
+def _issued(db: Session, start: datetime, end: datetime) -> Rows:
+    loans = _loans(db, Loan.borrowed_at >= start, Loan.borrowed_at < end).order_by(Loan.borrowed_at, Loan.id)
+    return loans, lambda l: [
+        _day(l.borrowed_at), _accession(l), l.book.title, l.user.member_no, _name(l.user), _day(l.due_date), l.status,
     ]
 
 
-def _fines(db: Session, start: datetime, end: datetime) -> list[list[Any]]:
+def _returned(db: Session, start: datetime, end: datetime) -> Rows:
+    loans = _loans(db, Loan.returned_at >= start, Loan.returned_at < end).order_by(Loan.returned_at, Loan.id)
+    return loans, lambda l: [
+        _day(l.returned_at), _accession(l), l.book.title, l.user.member_no, _name(l.user), _day(l.due_date),
+    ]
+
+
+def _fines(db: Session, start: datetime, end: datetime) -> Rows:
     fines = db.query(Fine).options(joinedload(Fine.user)).filter(
         Fine.created_at >= start, Fine.created_at < end
-    ).order_by(Fine.created_at).all()
-    return [
-        [_day(f.created_at), f.user.member_no, _name(f.user), f.reason, f.note or "", f.amount,
-         f.settled_as or "unpaid", _day(f.settled_at)]
-        for f in fines
+    ).order_by(Fine.created_at, Fine.id)
+    return fines, lambda f: [
+        _day(f.created_at), f.user.member_no, _name(f.user), f.reason, f.note or "", f.amount,
+        f.settled_as or "unpaid", _day(f.settled_at),
     ]
 
 
-def _popular(db: Session, start: datetime, end: datetime) -> list[list[Any]]:
+def _popular(db: Session, start: datetime, end: datetime) -> Rows:
     times = func.count(Loan.id)
-    rows = db.query(Book.title, Book.author, Book.genre, times).join(Loan, Loan.book_id == Book.id).filter(
+    books = db.query(Book.title, Book.author, Book.genre, times).join(Loan, Loan.book_id == Book.id).filter(
         Loan.borrowed_at >= start, Loan.borrowed_at < end
-    ).group_by(Book.id, Book.title, Book.author, Book.genre).order_by(times.desc(), Book.title).limit(100).all()
-    return [[title, author, genre or "", count] for title, author, genre, count in rows]
+    ).group_by(Book.id, Book.title, Book.author, Book.genre).order_by(times.desc(), Book.title, Book.id)
+    return books, lambda row: [row[0], row[1], row[2] or "", row[3]]
 
 
-def _copies(db: Session, *conditions) -> list[Copy]:
-    return db.query(Copy).options(joinedload(Copy.book)).filter(*conditions).order_by(Copy.accession_no).all()
+def _copies(db: Session, *conditions) -> Query:
+    return db.query(Copy).options(joinedload(Copy.book)).filter(*conditions)
 
 
-def _register(db: Session, start: datetime, end: datetime) -> list[list[Any]]:
-    return [
-        [c.accession_no, _day(c.added_at), c.book.title, c.book.author, c.book.publisher or "", c.book.year or "",
-         c.book.edition or "", c.book.isbn or "", c.book.call_number or "",
-         "" if c.book.price is None else c.book.price, c.status.replace("_", " ")]
-        for c in _copies(db)
+def _register(db: Session, start: datetime, end: datetime) -> Rows:
+    return _copies(db).order_by(Copy.accession_no), lambda c: [
+        c.accession_no, _day(c.added_at), c.book.title, c.book.author, c.book.publisher or "", c.book.year or "",
+        c.book.edition or "", c.book.isbn or "", c.book.call_number or "",
+        "" if c.book.price is None else c.book.price, c.status.replace("_", " "),
     ]
 
 
-def _new_arrivals(db: Session, start: datetime, end: datetime) -> list[list[Any]]:
-    copies = db.query(Copy).options(joinedload(Copy.book)).filter(
-        Copy.added_at >= start, Copy.added_at < end
-    ).order_by(Copy.added_at.desc(), Copy.accession_no.desc()).all()
-    return [
-        [_day(c.added_at), c.accession_no, c.book.title, c.book.author, c.book.genre or "", c.book.call_number or ""]
-        for c in copies
+def _new_arrivals(db: Session, start: datetime, end: datetime) -> Rows:
+    copies = _copies(db, Copy.added_at >= start, Copy.added_at < end)
+    return copies.order_by(Copy.added_at.desc(), Copy.accession_no.desc()), lambda c: [
+        _day(c.added_at), c.accession_no, c.book.title, c.book.author, c.book.genre or "", c.book.call_number or "",
     ]
 
 
-def _not_on_shelf(db: Session, start: datetime, end: datetime) -> list[list[Any]]:
-    return [
-        [c.accession_no, c.book.title, c.book.author, c.status, circulation.replacement_cost(c.book)]
-        for c in _copies(db, Copy.status.in_([Copy.MISSING, Copy.LOST, Copy.WITHDRAWN]))
+def _not_on_shelf(db: Session, start: datetime, end: datetime) -> Rows:
+    copies = _copies(db, Copy.status.in_([Copy.MISSING, Copy.LOST, Copy.WITHDRAWN])).order_by(Copy.accession_no)
+    return copies, lambda c: [
+        c.accession_no, c.book.title, c.book.author, c.status, circulation.replacement_cost(c.book),
     ]
 
 
-def _members(db: Session, start: datetime, end: datetime) -> list[list[Any]]:
+def _members(db: Session, start: datetime, end: datetime) -> Rows:
     on_loan = dict(
         db.query(Loan.user_id, func.count()).filter(Loan.status == "borrowed").group_by(Loan.user_id).all()
     )
     unpaid = dict(
         db.query(Fine.user_id, func.sum(Fine.amount)).filter(Fine.settled_at.is_(None)).group_by(Fine.user_id).all()
     )
-    return [
-        [u.member_no, _name(u), u.roll_no or "", u.email, circulation.category_of(db, u).name,
-         _day(u.expires_on), "blocked" if u.is_blocked else "active", on_loan.get(u.id, 0), unpaid.get(u.id, 0)]
-        for u in db.query(User).order_by(User.id)
+    return db.query(User).order_by(User.id), lambda u: [
+        u.member_no, _name(u), u.roll_no or "", u.email, circulation.category_of(db, u).name,
+        _day(u.expires_on), "blocked" if u.is_blocked else "active", on_loan.get(u.id, 0), unpaid.get(u.id, 0),
     ]
 
 
-def _reminders(db: Session, start: datetime, end: datetime) -> list[list[Any]]:
+def _reminders(db: Session, start: datetime, end: datetime) -> Rows:
     reminders = db.query(Reminder).options(joinedload(Reminder.user)).filter(
         Reminder.sent_at >= start, Reminder.sent_at < end
-    ).order_by(Reminder.sent_at, Reminder.id).all()
-    return [
-        [_day(r.sent_at), r.user.member_no, _name(r.user), r.user.email, r.kind, r.book.title,
-         f"not delivered: {r.problem}" if r.problem else "sent"]
-        for r in reminders
+    ).order_by(Reminder.sent_at, Reminder.id)
+    return reminders, lambda r: [
+        _day(r.sent_at), r.user.member_no, _name(r.user), r.user.email, r.kind, r.book.title,
+        f"not delivered: {r.problem}" if r.problem else "sent",
     ]
 
 
@@ -171,11 +171,17 @@ REPORTS: dict[str, Report] = {
 }
 
 
-def run_report(db: Session, report: Report, first_day: date, last_day: date) -> list[list[Any]]:
-    """The report's rows. Both days are included."""
+def run_report(
+    db: Session, report: Report, first_day: date, last_day: date, skip: int = 0, limit: Optional[int] = None,
+) -> tuple[int, list[list[Any]]]:
+    """How many rows the report has, and those that were asked for. Both days are included."""
     start = datetime.combine(first_day, time.min)
     end = datetime.combine(last_day, time.min) + timedelta(days=1)
-    return report.rows(db, start, end)
+    query, write = report.rows(db, start, end)
+    if limit is None:
+        rows = [write(item) for item in query]
+        return len(rows), rows
+    return query.count(), [write(item) for item in query.offset(skip).limit(limit)]
 
 
 def _cell(value: Any) -> Any:
@@ -194,7 +200,6 @@ def to_csv(columns: list[str], rows: list[list[Any]]) -> bytes:
 def summary(db: Session) -> dict[str, Any]:
     """The numbers at the top of the librarian desk."""
     copies = dict(db.query(Copy.status, func.count()).group_by(Copy.status).all())
-    today = datetime.combine(datetime.utcnow().date(), time.min)
     return {
         "titles": db.query(Book).count(),
         "copies": sum(n for status, n in copies.items() if status not in (Copy.LOST, Copy.WITHDRAWN)),
@@ -202,7 +207,7 @@ def summary(db: Session) -> dict[str, Any]:
         "on_loan": copies.get(Copy.ON_LOAN, 0),
         "waiting_for_pickup": copies.get(Copy.ON_HOLD, 0),
         "missing": copies.get(Copy.MISSING, 0),
-        "overdue": db.query(Loan).filter(Loan.status == "borrowed", Loan.due_date < today).count(),
+        "overdue": db.query(Loan).filter(Loan.status == "borrowed", Loan.due_date < _today()).count(),
         "members": db.query(User).count(),
         "unpaid_fines": float(db.query(func.sum(Fine.amount)).filter(Fine.settled_at.is_(None)).scalar() or 0),
     }

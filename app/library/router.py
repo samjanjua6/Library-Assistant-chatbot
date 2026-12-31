@@ -3,7 +3,7 @@ from typing import List, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, status, Query, UploadFile, File, Form
 from pydantic import BaseModel, Field
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, joinedload
 import logging
 import shutil
 from pathlib import Path
@@ -46,7 +46,7 @@ def get_site():
 
 @router.get("/api/library/books")
 def find_books(
-    q: str = Query("", max_length=200), skip: int = Query(0, ge=0), limit: int = Query(20, ge=1, le=100),
+    q: str = Query("", max_length=200), skip: int = Query(0, ge=0, le=100_000_000), limit: int = Query(20, ge=1, le=100),
     db: Session = Depends(get_db), user: User = Depends(get_current_user),
 ):
     """Search the catalogue, and tell members which of the books they have or are waiting for."""
@@ -81,6 +81,22 @@ def reserve_book(book_id: int, db: Session = Depends(get_db), user: User = Depen
 def get_my_library_account(db: Session = Depends(get_db), user: User = Depends(get_current_user)):
     """The member's loans, holds, fines and borrowing limits."""
     return member_account(db, user)
+
+
+@router.get("/api/library/account/history")
+def get_my_past_loans(
+    skip: int = Query(0, ge=0, le=100_000_000), limit: int = Query(20, ge=1, le=100),
+    db: Session = Depends(get_db), user: User = Depends(get_current_user),
+):
+    """Books the member had before, the latest first."""
+    past = db.query(Loan).options(joinedload(Loan.book)).filter(
+        Loan.user_id == user.id, Loan.status != "borrowed"
+    ).order_by(Loan.borrowed_at.desc(), Loan.id.desc())
+    return {"total": past.count(), "loans": [
+        {"id": loan.id, "title": loan.book.title, "author": loan.book.author, "status": loan.status,
+         "returned_at": loan.returned_at.isoformat() if loan.returned_at else None}
+        for loan in past.offset(skip).limit(limit)
+    ]}
 
 
 @router.post("/api/library/loans/{loan_id}/renew")

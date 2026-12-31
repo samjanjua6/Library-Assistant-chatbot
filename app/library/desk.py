@@ -5,7 +5,7 @@ import json
 import re
 from datetime import date, datetime, timedelta
 from decimal import Decimal
-from typing import Any, Literal, Optional
+from typing import Annotated, Any, Literal, Optional
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, Response, UploadFile
 from pydantic import BaseModel, Field, ValidationInfo, field_validator
@@ -29,7 +29,9 @@ router = APIRouter(
     dependencies=[Depends(get_current_admin_user)],
 )
 
-ROWS_ON_SCREEN = 200
+# Which part of a long list to send
+Skip = Annotated[int, Query(ge=0, le=100_000_000)]
+Limit = Annotated[int, Query(ge=1, le=100)]
 MAX_LABELS = 1000
 # The largest whole number the database can store
 AccessionNo = Field(ge=1, le=2_147_483_647)
@@ -298,10 +300,14 @@ def settle_fine(fine_id: int, request: Settlement, db: Session = Depends(get_db)
 # --- Members ---
 
 @router.get("/members")
-def find_members(q: str = "", limit: int = Query(20, ge=1, le=100), db: Session = Depends(get_db)):
+def find_members(
+    q: str = "", librarians: bool = False, skip: Skip = 0, limit: Limit = 20, db: Session = Depends(get_db),
+):
     """Search by name, username, email or roll number. A scanned card finds exactly one member."""
     q = q.strip()
     query = db.query(User)
+    if librarians:
+        query = query.filter(User.is_admin)
     card = re.fullmatch(r"[Mm](\d{5,9})", q)
     card_owner = card and db.get(User, int(card[1]))
     if card_owner:
@@ -318,8 +324,8 @@ def find_members(q: str = "", limit: int = Query(20, ge=1, le=100), db: Session 
         "members": [
             {"id": u.id, "member_no": u.member_no, "username": u.username, "full_name": u.full_name,
              "roll_no": u.roll_no, "email": u.email, "category": circulation.category_of(db, u).name,
-             "is_blocked": u.is_blocked}
-            for u in query.order_by(User.id.desc()).limit(limit)
+             "is_blocked": u.is_blocked, "is_admin": u.is_admin}
+            for u in query.order_by(User.id.desc()).offset(skip).limit(limit)
         ],
     }
 
@@ -403,18 +409,19 @@ def _save_category(db: Session, category: MemberCategory, details: CategoryDetai
 # --- Books and copies ---
 
 @router.get("/books")
-def find_books(q: str = "", limit: int = Query(20, ge=1, le=100), db: Session = Depends(get_db)):
+def find_books(q: str = "", skip: Skip = 0, limit: Limit = 20, db: Session = Depends(get_db)):
     """Search the catalogue. An accession number also finds the book it belongs to."""
     q = q.strip()
     query = matching_books(db, q) if q else db.query(Book)
-    total = query.count()
-    books = query.order_by(Book.id.desc()).limit(limit).all()
+    first = []  # the book with this accession number comes before all others
     if re.fullmatch(r"\d{1,9}", q):
         scanned = db.query(Copy).filter(Copy.accession_no == int(q)).first()
         if scanned:
-            others = [book for book in books if book.id != scanned.book_id]
-            total += len(books) == len(others)
-            books = [scanned.book, *others]
+            first = [scanned.book]
+            query = query.filter(Book.id != scanned.book_id)
+    total = len(first) + query.count()
+    books = first[skip:]
+    books += query.order_by(Book.id.desc()).offset(max(0, skip - len(first))).limit(limit - len(books))
     return {"total": total, "books": [book_info(book) for book in books]}
 
 
@@ -512,9 +519,11 @@ def get_report(
     first_day: Optional[date] = None,
     last_day: Optional[date] = None,
     format: Literal["json", "csv"] = "json",
+    skip: Skip = 0,
+    limit: Limit = 50,
     db: Session = Depends(get_db),
 ):
-    """Run a report over the last 30 days, or over the days that were asked for."""
+    """Run a report over the last 30 days, or over the days that were asked for. A download has all rows."""
     report = REPORTS.get(name)
     if not report:
         raise HTTPException(status_code=404, detail="Report not found.")
@@ -522,11 +531,12 @@ def get_report(
     first_day = first_day or last_day - timedelta(days=30)
     if first_day > last_day or last_day.year > 9000:
         raise LibraryError("The first day must be before the last day.")
-    rows = run_report(db, report, first_day, last_day)
     if format == "csv":
+        _, rows = run_report(db, report, first_day, last_day)
         return _download(to_csv(report.columns, rows), "text/csv; charset=utf-8", f"{name}_{last_day}.csv")
-    return {"title": report.title, "columns": report.columns, "total": len(rows),
-            "rows": [[float(v) if isinstance(v, Decimal) else v for v in row] for row in rows[:ROWS_ON_SCREEN]]}
+    total, rows = run_report(db, report, first_day, last_day, skip, limit)
+    return {"title": report.title, "columns": report.columns, "total": total,
+            "rows": [[float(v) if isinstance(v, Decimal) else v for v in row] for row in rows]}
 
 
 @router.get("/labels")
@@ -555,17 +565,18 @@ def print_cards(numbers: str, db: Session = Depends(get_db)):
 # --- Stocktaking ---
 
 @router.get("/stocktake")
-def get_stocktake(db: Session = Depends(get_db)):
+def get_stocktake(skip: Skip = 0, limit: Limit = 50, db: Session = Depends(get_db)):
+    """How the count is going, with one page of the copies that were not found yet."""
     stocktake = stocktaking.current(db)
     if not stocktake:
-        return {"running": False}
+        return {"running": False, "total": 0}
     not_found = stocktaking.not_found(db, stocktake)
     return {
         "running": True,
         "started_at": stocktake.started_at.isoformat(),
         "scanned": stocktaking.scanned_count(db, stocktake),
-        "not_found": len(not_found),
-        "not_found_copies": [copy_info(copy) for copy in not_found[:ROWS_ON_SCREEN]],
+        "total": not_found.count(),
+        "not_found_copies": [copy_info(copy) for copy in not_found.offset(skip).limit(limit)],
     }
 
 
@@ -574,7 +585,7 @@ def start_stocktake(db: Session = Depends(get_db)):
     if not stocktaking.current(db):
         stocktaking.start(db)
         db.commit()
-    return get_stocktake(db)
+    return get_stocktake(db=db)
 
 
 @router.post("/stocktake/scan")

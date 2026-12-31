@@ -120,9 +120,6 @@ def member_account(db: Session, user: User) -> Dict[str, Any]:
     """Everything the library knows about a member's borrowing."""
     circulation.release_expired_holds(db)
     category = circulation.category_of(db, user)
-    past = db.query(Loan).filter(
-        Loan.user_id == user.id, Loan.status != "borrowed"
-    ).order_by(Loan.borrowed_at.desc()).limit(20).all()
     settled = db.query(Fine).filter(
         Fine.user_id == user.id, Fine.settled_at.is_not(None)
     ).order_by(Fine.settled_at.desc(), Fine.id.desc())
@@ -148,7 +145,6 @@ def member_account(db: Session, user: User) -> Dict[str, Any]:
         "holds": [hold_info(hold) for hold in open_holds(db, user)],
         "fines": [fine_info(fine) for fine in circulation.unpaid_fines(db, user)],
         "settled_fines": [fine_info(fine) for fine in settled],
-        "history": [loan_info(db, loan) for loan in past],
     }
 
 

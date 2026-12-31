@@ -1,8 +1,9 @@
-import { useEffect, useState } from 'react'
+import { useCallback, useEffect, useState } from 'react'
 import { Link } from 'react-router-dom'
-import { Badge, Button, News, Notice, Page, Panel, Spinner } from '../components/ui'
+import { Badge, Button, News, Notice, Page, Pager, Panel, Spinner } from '../components/ui'
 import { day, daysUntil, formatMoney, getJson, sendJson } from '../lib/api'
 import { said, t } from '../lib/language'
+import { useServerPages } from '../lib/pages'
 
 function dueText(loan) {
   const days = daysUntil(loan.due_date)
@@ -32,13 +33,30 @@ function LoanRow({ loan, money, onRenew }) {
   )
 }
 
+function PastLoans({ onError }) {
+  const { data, pager } = useServerPages('/api/library/account/history', 10, onError)
+  if (!data?.total) return null
+  return (
+    <Panel title={t('Books I had before')}>
+      <ul className="divide-y divide-line text-sm">
+        {data.loans.map((loan) => (
+          <li key={loan.id} className="py-2.5 first:pt-0 last:pb-0 flex flex-wrap justify-between gap-x-4">
+            <span><bdi className="font-medium">{loan.title}</bdi> <bdi className="text-muted">{loan.author}</bdi></span>
+            <span className="text-muted">{loan.status === 'lost' ? t('Lost') : t('Returned {date}', { date: day(loan.returned_at) })}</span>
+          </li>
+        ))}
+      </ul>
+      <Pager {...pager} />
+    </Panel>
+  )
+}
+
 export default function DashboardPage() {
   const [account, setAccount] = useState(null)
   const [news, setNews] = useState(null)
 
-  useEffect(() => {
-    getJson('/api/library/account').then(setAccount).catch((e) => setNews({ error: e.message }))
-  }, [])
+  const fail = useCallback((e) => setNews({ error: e.message }), [])
+  useEffect(() => { getJson('/api/library/account').then(setAccount).catch(fail) }, [fail])
 
   const update = async (path, message) => {
     try {
@@ -119,18 +137,7 @@ export default function DashboardPage() {
         </Panel>
       )}
 
-      {account.history.length > 0 && (
-        <Panel title={t('Books I had before')}>
-          <ul className="divide-y divide-line text-sm">
-            {account.history.map((loan) => (
-              <li key={loan.id} className="py-2.5 first:pt-0 last:pb-0 flex flex-wrap justify-between gap-x-4">
-                <span><bdi className="font-medium">{loan.title}</bdi> <bdi className="text-muted">{loan.author}</bdi></span>
-                <span className="text-muted">{loan.status === 'lost' ? t('Lost') : t('Returned {date}', { date: day(loan.returned_at) })}</span>
-              </li>
-            ))}
-          </ul>
-        </Panel>
-      )}
+      <PastLoans onError={fail} />
     </Page>
   )
 }
